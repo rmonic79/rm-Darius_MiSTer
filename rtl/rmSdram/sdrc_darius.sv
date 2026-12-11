@@ -20,60 +20,60 @@
 */
 
 //============================================================================
-// sdrc_darius -- il controller SDRAM di Darius su sdrc.
+// sdrc_darius -- the Darius SDRAM controller, built on sdrc.
 //
-// Quattro porte, con i nomi e l'ordine che usa Template.sv.
-// Dentro: quattro sdrc_job (uno per porta) su un sdrc con N_PORTS = 4.
+// Four toggle ports, with the names and the order used by Template.sv, and four graphics ports.
+// Inside: one sdrc_job per port (eight in all) on an sdrc with N_PORTS = NP = NT + NG = 8.
 //
-// Il protocollo dei clienti NON cambia: req e ack sono a COMMUTAZIONE
-// (richiesta pendente = req != ack; servita = ack insegue req), e il dato
-// letto e' valido nel ciclo in cui ack raggiunge req, come prima.
+// The client protocol does NOT change: req and ack are TOGGLE-based
+// (request pending = req != ack; served = ack follows req), and the read
+// data is valid in the cycle in which ack catches up with req, as before.
 //
-// Cosa cambia sotto (misurato, non promesso):
-//  - le righe restano APERTE, una per ciascuno degli 8 banchi (2 chip x 4; con un chip, N_CHIPS = 1, 4 banchi):
-//    se la riga serve di nuovo si salta l'attivazione. Le operazioni restano
-//    UNA ALLA VOLTA, come prima: questo non e' un controller a pipeline.
-//  - buffer di scrittura: il caricamento delle ROM non blocca piu' i lettori,
-//    con controllo di coerenza se una lettura tocca una scrittura in coda;
-//  - entrambi i chip della scheda 128 MB, oppure (N_CHIPS = 1, COL_BITS = 9) uno solo, che gira su ogni scheda;
-//  - sdrc non genera nessun clock verso la RAM: SDRAM_CLK arriva da un'uscita
-//    dedicata della PLL, sfasata, ed e' quello che a 96 MHz rende possibile
-//    catturare il dato letto (vedi in fondo).
+// What changes underneath (measured, not promised):
+//  - rows stay OPEN, one for each of the 8 banks (2 chips x 4; with one chip, N_CHIPS = 1, 4 banks):
+//    if the row is needed again, the activation is skipped. Operations stay
+//    ONE AT A TIME, as before: this is not a pipelined controller.
+//  - write buffer: ROM loading no longer blocks the readers,
+//    with a coherency check if a read hits a queued write;
+//  - both chips of the 128 MB board, or (N_CHIPS = 1, COL_BITS = 9) a single one, which runs on every board;
+//  - sdrc generates no clock toward the RAM: SDRAM_CLK comes from a dedicated,
+//    phase-shifted PLL output, and that is what makes it possible at 96 MHz
+//    to capture the read data (see the end of the file).
 //
-// prio_mode non ha piu' effetto: l'arbitraggio di sdrc e' per anzianita'
-// (AGE_MAX) piu' il segnale urgent, che qui non e' usato. La porta resta per
-// non toccare Template.sv.
+// prio_mode no longer has any effect: sdrc arbitrates by age
+// (AGE_MAX) plus the urgent signal, which is not used here. The port is kept so
+// as not to touch Template.sv.
 //
-// Porte grafiche (02/11): i tre pannelli e gli sprite hanno ciascuno una porta
-// di sdrc, senza arbitro davanti, cosi' le loro letture sono in volo insieme e
-// sdrc sovrappone i banchi. Ogni lettura a 32 bit e' UN job di 2 parole (prima:
-// due accessi da 16 bit in serie). Protocollo verso i renderer:
-// req a livello con l'indirizzo in byte, un impulso
-// di valid di un ciclo con il dato {parola a, parola a+1}. Indirizzi come in
-// sdram_bridge: parola = byte[23:1] + base (pannelli: TILE_BASE 0, sprite:
-// SPRITE_BASE $080000), poi {2'b00, [21:0]}.
+// Graphics ports (02/11): the three panels and the sprites each have their own
+// sdrc port, with no arbiter in front, so their reads are in flight together and
+// sdrc overlaps the banks. Each 32-bit read is ONE 2-word job (before:
+// two 16-bit accesses in series). Protocol toward the renderers:
+// level req with the byte address, a one-cycle
+// valid pulse with the data {word a, word a+1}. Addresses as in
+// sdram_bridge: word = byte[23:1] + base (panels: TILE_BASE 0, sprites:
+// SPRITE_BASE $080000), then {2'b00, [21:0]}.
 //============================================================================
 
 module sdrc_darius #(
-	parameter int CLK_KHZ      = 96000,   // clk_sys della PLL di Darius
-	// clock dalla PLL: ritardo deterministico (PLL + pin) piu' la fase impostata
-	parameter int TCKO_SLOW_PS = 8148,    // 4948 di fase + ~3200 di uscita, corner lento
-	parameter int TCKO_FAST_PS = 7748,    // 4948 di fase + ~2800 di uscita, corner veloce
-	// ingresso SDRAM_DQ (setup/hold dei piedini) della build: i valori di default sono quelli di sdrc
+	parameter int CLK_KHZ      = 96000,   // clk_sys of the Darius PLL
+	// clock from the PLL: deterministic delay (PLL + pin) plus the programmed phase
+	parameter int TCKO_SLOW_PS = 8148,    // 4948 of phase + ~3200 of output, slow corner
+	parameter int TCKO_FAST_PS = 7748,    // 4948 of phase + ~2800 of output, fast corner
+	// SDRAM_DQ input (pin setup/hold) of the build: the default values are those of sdrc
 	parameter int TSU_SLOW_PS  = -584,
 	parameter int TH_SLOW_PS   = 3737,
 	parameter int TSU_FAST_PS  = 248,
 	parameter int TH_FAST_PS   = 1716,
-	parameter int CMD_STAGE    = 1,       // 1: stadio di comando (serve a 96); 0: un ciclo di latenza in meno
-	parameter int AGE_MAX      = 64,      // cicli prima che una richiesta passi davanti alle righe aperte
-	// scheda (02/11, vedi l'intestazione di sdrc): 2 chip e colonna 10 = la 128 MB; 1 chip e colonna 9 = gira su
-	// tutte (32, 64, 128 MB). Con un chip la 32 MB puo' montare il W9825G6KH: tRRD, tWR, tMRD di due clock.
+	parameter int CMD_STAGE    = 1,       // 1: command stage (needed at 96); 0: one cycle less latency
+	parameter int AGE_MAX      = 64,      // cycles before a request goes ahead of the open rows
+	// board (02/11, see the sdrc header): 2 chips and column 10 = the 128 MB one; 1 chip and column 9 = runs on
+	// all of them (32, 64, 128 MB). With one chip the 32 MB board may carry the W9825G6KH: tRRD, tWR, tMRD of two clocks.
 	parameter int N_CHIPS      = 2,
 	parameter int COL_BITS     = 10,
 	parameter int T_RRD_PS     = 14000,
 	parameter int T_WR_PS      = 14000,
 	parameter int T_MRD_PS     = 14000,
-	parameter int INIT_REFS    = 2        // AUTO REFRESH dell'accensione: 2 per gli Alliance, 8 per il W9825G6KH
+	parameter int INIT_REFS    = 2        // power-up AUTO REFRESH: 2 for the Alliance parts, 8 for the W9825G6KH
 )(
 	inout      [15:0] SDRAM_DQ,
 	output     [12:0] SDRAM_A,
@@ -88,7 +88,7 @@ module sdrc_darius #(
 	output            SDRAM_CKE,
 	output            ready,
 
-	input             clk_ram,   // clk sfasato dalla PLL (a 48 MHz mezzo periodo, 10417 ps): va al piedino
+	input             clk_ram,   // phase-shifted clk from the PLL (at 48 MHz half a period, 10417 ps): goes to the pin
 	input             init,
 	input             clk,
 	input       [1:0] prio_mode,
@@ -125,25 +125,25 @@ module sdrc_darius #(
 	input             req3,
 	output reg        ack3 = 0,
 
-	// porte grafiche: 0 = pannello sinistro, 1 = centrale, 2 = destro, 3 = sprite
-	input       [3:0] gfx_req,     // livello, alto finche' serve il dato
-	input      [95:0] gfx_addr,    // 4 x indirizzo in byte (24 bit)
-	output    [127:0] gfx_data,    // 4 x 32 bit, {parola a, parola a+1}
-	output      [3:0] gfx_valid    // impulso di un ciclo, insieme al dato
+	// graphics ports: 0 = left panel, 1 = center, 2 = right, 3 = sprites
+	input       [3:0] gfx_req,     // level, high as long as the data is needed
+	input      [95:0] gfx_addr,    // 4 x byte address (24 bits)
+	output    [127:0] gfx_data,    // 4 x 32 bits, {word a, word a+1}
+	output      [3:0] gfx_valid    // one-cycle pulse, together with the data
 );
 
-	localparam int NT       = 4;     // porte a commutazione (download, CPU main, CPU sub, libera)
-	localparam int NG       = 4;     // porte grafiche
+	localparam int NT       = 4;     // toggle ports (download, CPU main, CPU sub, free)
+	localparam int NG       = 4;     // graphics ports
 	localparam int NP       = NT + NG;
-	localparam int ADR_BITS = 24;    // indirizzo di parola, come addr0[24:1]
+	localparam int ADR_BITS = 24;    // word address, as addr0[24:1]
 	localparam int LEN_BITS = 4;
 
 	wire rst_n = ~init;
 
-	// prio_mode non usato: sdrc arbitra per anzianita'.
+	// prio_mode unused: sdrc arbitrates by age.
 	wire [1:0] unused_prio = prio_mode;
 
-	// --- lato clienti, impacchettato ------------------------------------
+	// --- client side, packed --------------------------------------------
 	wire [ADR_BITS-1:0] c_adr  [0:NT-1];
 	wire         [15:0] c_din  [0:NT-1];
 	wire          [1:0] c_bsel [0:NT-1];
@@ -174,7 +174,7 @@ module sdrc_darius #(
 		ack3 = c_ack[3];
 	end
 
-	// --- porte di sdrc, impacchettate -----------------------------------
+	// --- sdrc ports, packed ---------------------------------------------
 	wire          [NP-1:0] p_req, p_we, p_ready, p_rvalid;
 	wire       [NP*26-1:0] p_addr;
 	wire [NP*LEN_BITS-1:0] p_len;
@@ -185,9 +185,9 @@ module sdrc_darius #(
 	genvar g;
 	generate
 		for (g = 0; g < NT; g = g + 1) begin : gp
-			// Da commutazione a impulso: un job parte quando c'e' una
-			// richiesta pendente e non se ne sta gia' servendo una. Il
-			// gate `serving` garantisce UN job per commutazione di req.
+			// From toggle to pulse: a job starts when there is a
+			// pending request and one is not already being served. The
+			// `serving` gate guarantees ONE job per req toggle.
 			reg  serving = 1'b0;
 			wire pend  = (c_req[g] != c_ack[g]);
 			wire busy;
@@ -205,8 +205,8 @@ module sdrc_darius #(
 					if (start) serving <= 1'b1;
 					if (done) begin
 						serving   <= 1'b0;
-						c_ack[g]  <= c_req[g];   // servita
-						c_dout[g] <= j_rdat;     // valido al done
+						c_ack[g]  <= c_req[g];   // served
+						c_dout[g] <= j_rdat;     // valid at done
 					end
 				end
 			end
@@ -215,7 +215,7 @@ module sdrc_darius #(
 				.ADR_BITS (ADR_BITS),
 				.BL_BITS  (1),
 				.LEN_BITS (LEN_BITS),
-				.FIXED1   (1)            // una parola per accesso, come prima
+				.FIXED1   (1)            // one word per access, as before
 			) u_job (
 				.clk      (clk),
 				.rst_n    (rst_n),
@@ -243,23 +243,23 @@ module sdrc_darius #(
 			);
 		end
 
-		// --- porte grafiche: una per cliente, un job di 2 parole per lettura ---
+		// --- graphics ports: one per client, one 2-word job per read ---
 		for (g = 0; g < NG; g = g + 1) begin : gg
-			localparam int        P    = NT + g;                              // porta di sdrc
-			localparam [23:0]     BASE = (g == 3) ? 24'h080000 : 24'h000000;  // SPRITE_BASE / TILE_BASE di sdram_bridge
+			localparam int        P    = NT + g;                              // sdrc port
+			localparam [23:0]     BASE = (g == 3) ? 24'h080000 : 24'h000000;  // SPRITE_BASE / TILE_BASE of sdram_bridge
 
-			reg         req_q = 1'b0;      // req al ciclo prima: il fronte di salita apre la lettura
-			reg         go    = 1'b0;      // impulso rd verso il job, il ciclo dopo il fronte
-			reg  [23:0] adr   = 24'd0;     // indirizzo di parola della lettura (il job lo prende al via)
-			reg  [15:0] w_hi  = 16'd0;     // parola 0 (indirizzo a)
-			reg  [15:0] w_lo  = 16'd0;     // parola 1 (indirizzo a+1)
+			reg         req_q = 1'b0;      // req of the previous cycle: the rising edge opens the read
+			reg         go    = 1'b0;      // rd pulse toward the job, the cycle after the edge
+			reg  [23:0] adr   = 24'd0;     // word address of the read (the job takes it at start)
+			reg  [15:0] w_hi  = 16'd0;     // word 0 (address a)
+			reg  [15:0] w_lo  = 16'd0;     // word 1 (address a+1)
 			reg  [31:0] dat   = 32'd0;
 			reg         val   = 1'b0;
 
 			wire        j_rval, j_done, j_busy;
 			wire [15:0] j_rdat;
 			wire  [0:0] j_bnum;
-			wire [23:0] word = {1'b0, gfx_addr[g*24+1 +: 23]} + BASE;     // come gfx_addr di sdram_bridge
+			wire [23:0] word = {1'b0, gfx_addr[g*24+1 +: 23]} + BASE;     // as gfx_addr of sdram_bridge
 
 			always @(posedge clk) begin
 				if (init) begin
@@ -271,14 +271,14 @@ module sdrc_darius #(
 					go    <= 1'b0;
 					val   <= 1'b0;
 					if (gfx_req[g] & ~req_q) begin
-						adr <= {2'b00, word[21:0]};   // banco 0 forzato, come sdram_bridge
+						adr <= {2'b00, word[21:0]};   // bank 0 forced, as in sdram_bridge
 						go  <= 1'b1;
 					end
 					if (j_rval) begin
 						if (j_bnum == 1'b0) w_hi <= j_rdat;
 						else                w_lo <= j_rdat;
 					end
-					if (j_done) begin              // il ciclo dopo l'ultima parola
+					if (j_done) begin              // the cycle after the last word
 						dat <= {w_hi, w_lo};
 						val <= 1'b1;
 					end
@@ -294,14 +294,14 @@ module sdrc_darius #(
 				.LEN_BITS (LEN_BITS),
 				.FIXED1   (0),
 				.HAS_RD   (1),
-				.HAS_WR   (0)              // sola lettura (WR_PORTS di sdrc uguale)
+				.HAS_WR   (0)              // read only (same in the WR_PORTS of sdrc)
 			) u_job (
 				.clk      (clk),
 				.rst_n    (rst_n),
 				.adr      (adr),
 				.rd       (go),
 				.wr       (1'b0),
-				.blen     (1'b0),          // 0 = 2^BL_BITS = 2 parole
+				.blen     (1'b0),          // 0 = 2^BL_BITS = 2 words
 				.bsel     (2'b00),
 				.wdat     (16'h0),
 				.rdat     (j_rdat),
@@ -323,13 +323,13 @@ module sdrc_darius #(
 		end
 	endgenerate
 
-	// --- il controller ---------------------------------------------------
+	// --- the controller --------------------------------------------------
 	sdrc #(
 		.CLK_KHZ  (CLK_KHZ),
 		.N_PORTS  (NP),
 		.LEN_BITS (LEN_BITS),
 		.MAP      (1),
-		.WR_PORTS ({{NG{1'b0}}, {NT{1'b1}}}),   // le porte grafiche non scrivono
+		.WR_PORTS ({{NG{1'b0}}, {NT{1'b1}}}),   // the graphics ports do not write
 		.CMD_STAGE(CMD_STAGE),
 		.AGE_MAX  (AGE_MAX),
 		.N_CHIPS  (N_CHIPS),
@@ -338,9 +338,9 @@ module sdrc_darius #(
 		.T_WR_PS  (T_WR_PS),
 		.T_MRD_PS (T_MRD_PS),
 		.INIT_REFS(INIT_REFS),
-		// clock dalla PLL: ritardo deterministico (PLL + pin) piu' la fase
-		// impostata. Sostituiscono i valori del percorso d'uscita, che a
-		// 96 MHz lasciavano la finestra di cattura vuota.
+		// clock from the PLL: deterministic delay (PLL + pin) plus the programmed
+		// phase. They replace the values of the output path, which at
+		// 96 MHz left the capture window empty.
 		.TCKO_SLOW_PS (TCKO_SLOW_PS),
 		.TCKO_FAST_PS (TCKO_FAST_PS),
 		.TSU_SLOW_PS  (TSU_SLOW_PS),
@@ -373,14 +373,14 @@ module sdrc_darius #(
 		.sdram_dq    (SDRAM_DQ)
 	);
 
-	// --- pin che sdrc non genera ------------------------------------------
-	// SDRAM_CLK arriva da un'uscita dedicata della PLL, sfasata di 5000 ps
-	// (4948: valore legale della PLL piu' vicino a mezzo periodo, e quello con
-// il margine migliore). Rispetto a ~clk portato fuori da un
-	// percorso d'uscita il ritardo e' deterministico invece di variare di
-	// 5,5 ns fra i corner: e' quello che riapre la finestra di cattura a
-	// 96 MHz e la fa cadere su un fronte di SALITA (CAP_H = 6, margine
-	// 1576 ps), quindi senza usare il registro su negedge di sdrc.
+	// --- pins that sdrc does not generate --------------------------------
+	// SDRAM_CLK comes from a dedicated PLL output, phase-shifted by 5000 ps
+	// (4948: the legal PLL value closest to half a period, and the one with
+// the best margin). Compared with ~clk brought out through an
+	// output path, the delay is deterministic instead of varying by
+	// 5.5 ns across the corners: that is what reopens the capture window at
+	// 96 MHz and makes it fall on a RISING edge (CAP_H = 6, margin
+	// 1576 ps), hence without using the negedge register of sdrc.
 	assign SDRAM_CLK = clk_ram;
 	assign SDRAM_CKE = 1'b1;
 

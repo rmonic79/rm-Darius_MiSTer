@@ -19,14 +19,14 @@
 
 */
 
-// ss68_sec_slave.sv — slave del bus del savestate (ssbus) per la sezione del savestate esterno dei 68000 (m68k_ss_seq SS7):
-// N_WORDS parole da 16 bit, lette e scritte IN ORDINE dallo stream (memory_stream: una parola per richiesta, indirizzi
-// 0..count-1 in ordine, una volta ciascuno). Stesso protocollo delle funzioni dell'interfaccia (setup, read_response,
-// write_ack), scritto per esteso: ack un clock dopo ogni richiesta selezionata; dato della lettura preso al primo clock e
-// tenuto per tutta la richiesta; risposta alla query = {indice, larghezza 16 bit, N_WORDS}.
-// Verso il modulo tutto da flop, un clock dopo il primo clock della richiesta: lettura -> impulso `rd` (la catena avanza,
-// il dato e' gia' in dq); scrittura -> impulso `wr` con il dato del bus registrato (entra nella catena). La prossima
-// richiesta arriva dopo piu' clock (ack, discesa della richiesta, ack basso): la catena e' gia' a posto.
+// ss68_sec_slave.sv — savestate bus (ssbus) slave for the external-savestate section of the 68000s (m68k_ss_seq SS7):
+// N_WORDS 16-bit words, read and written IN ORDER by the stream (memory_stream: one word per request, addresses
+// 0..count-1 in order, once each). Same protocol as the interface functions (setup, read_response,
+// write_ack), written out in full: ack one clock after each selected request; read data taken on the first clock and
+// held for the whole request; query response = {index, width 16 bit, N_WORDS}.
+// Towards the module everything comes from flops, one clock after the first clock of the request: read -> `rd` pulse (the chain
+// advances, the data is already in dq); write -> `wr` pulse with the registered bus data (it enters the chain). The next
+// request arrives several clocks later (ack, request falling, ack low): the chain is already settled.
 module ss68_sec_slave #(parameter SS_IDX = -1, parameter N_WORDS = 4)(
     input              clk,
     ssbus_if.slave     ssbus,
@@ -35,7 +35,7 @@ module ss68_sec_slave #(parameter SS_IDX = -1, parameter N_WORDS = 4)(
     output             wr,
     output      [15:0] wdata
 );
-reg        first_done = 1'b0;   // la richiesta in corso ha gia' avuto il primo clock
+reg        first_done = 1'b0;   // the current request has already had its first clock
 reg        ack_r = 1'b0, qresp = 1'b0, rd_q = 1'b0, wr_q = 1'b0;
 reg [15:0] dq = 16'd0, wd_q = 16'd0;
 wire sel    = (ssbus.select == 8'(SS_IDX));

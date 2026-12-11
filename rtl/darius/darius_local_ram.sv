@@ -52,9 +52,9 @@ initial begin : init_ram
 end
 // synthesis translate_on
 
-// Lettura non gated (come le RAM di BoogieWings): rdata segue addr con 1 clk
-// di latenza — necessario per ss_ram16_adaptor (legge via addr_out senza rd);
-// per la CPU equivalente (campiona rdata solo nei propri cicli di read).
+// Non-gated read (like the BoogieWings RAMs): rdata follows addr with 1 clk
+// of latency — required for ss_ram16_adaptor (reads via addr_out without rd);
+// equivalent for the CPU (it samples rdata only in its own read cycles).
 always @(posedge clk) begin
 	if (wr && be[1]) ram_hi[addr] <= wdata[15:8];
 	if (wr && be[0]) ram_lo[addr] <= wdata[7:0];

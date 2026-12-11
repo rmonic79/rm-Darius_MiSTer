@@ -45,41 +45,41 @@ module pause_overlay (
 	output wire [7:0]  rgb_b_out
 );
 
-// Effective overlay: pause attiva ma clean disattivato.
+// Effective overlay: pause active but clean disabled.
 wire overlay_on = pause & ~clean;
 
-// VBlank pulse: rilevato all'ingresso vblank (render_y attraversa 224).
-// triple_screen_test ha V_ACTIVE=224, V_TOTAL=262 → render_y va 0..261.
-// Pulse di 1 ciclo quando render_y passa da 223 a 224.
+// VBlank pulse: detected at vblank entry (render_y crosses 224).
+// triple_screen_test has V_ACTIVE=224, V_TOTAL=262 → render_y goes 0..261.
+// 1-cycle pulse when render_y goes from 223 to 224.
 reg [8:0] render_y_d;
 always @(posedge clk) render_y_d <= render_y;
 wire vblank_pulse = (render_y == 9'd224) && (render_y_d == 9'd223);
 
 // =====================================================================
-// Logo placement: 48x48 sorgente, scalato x3 → 144x144 sullo schermo.
-// Schermo 864x224, top-left logo a ((864-144)/2, (224-144)/2) = (360, 40).
+// Logo placement: 48x48 source, scaled x3 → 144x144 on screen.
+// Screen 864x224, logo top-left at ((864-144)/2, (224-144)/2) = (360, 40).
 // =====================================================================
 localparam [9:0] LOGO_X    = 10'd360;
 localparam [8:0] LOGO_Y    = 9'd40;
 localparam [9:0] LOGO_XEND = LOGO_X + 10'd144;
 localparam [8:0] LOGO_YEND = LOGO_Y + 9'd144;
 
-// Read-ahead: per il pixel corrente serve l'address sul ck precedente.
-// 03/11, 48 MHz (2 clk per pixel invece di 4): con l'indirizzo a +1 come a 96 il dato del logo usciva 1 pixel a destra
-// rispetto al core a 96 MHz. Misurato col banco 96 vs 48 di tutto il percorso video (tb_chain, pixel per pixel): con
-// l'indirizzo a +2 (due registri, indirizzo e dato) e la finestra a +1 (un registro) le due uscite coincidono.
+// Read-ahead: the current pixel needs the address on the previous ck.
+// 03/11, 48 MHz (2 clk per pixel instead of 4): with the address at +1 as at 96 the logo data came out 1 pixel to the right
+// compared with the 96 MHz core. Measured with the 96 vs 48 bench of the whole video path (tb_chain, pixel by pixel): with
+// the address at +2 (two registers, address and data) and the window at +1 (one register) the two outputs match.
 wire [9:0] x_ahead = render_x + 10'd1;
 wire [9:0] x_addr  = render_x + 10'd2;
-wire [9:0] dx_screen = x_addr - LOGO_X;           // 0..143 dentro la finestra
+wire [9:0] dx_screen = x_addr - LOGO_X;           // 0..143 inside the window
 wire [9:0] dy_screen = {1'b0, render_y} - {1'b0, LOGO_Y};
 
 wire in_logo_ahead = overlay_on &&
 	(x_ahead   >= LOGO_X) && (x_ahead   < LOGO_XEND) &&
 	(render_y  >= LOGO_Y) && (render_y  < LOGO_YEND);
 
-// Divisione per 3 esatta con costante: (v * 0xAAAB) >> 17 esatto per v<=65535.
+// Exact division by 3 with a constant: (v * 0xAAAB) >> 17 exact for v<=65535.
 // v max = 143, v*0xAAAB max = 143*43691 = 6'247'813 = 0x5F58A5 (23 bit).
-// Per minimizzare uso (v*0x55+0x55)>>8 valido per v<=170 (verificato).
+// To minimize, I use (v*0x55+0x55)>>8, valid for v<=170 (verified).
 //   v=0   → (0+0x55)>>8     = 0  ✓
 //   v=3   → (0xFF+0x55)>>8  = 1  ✓
 //   v=6   → (0x1FE+0x55)>>8 = 2  ✓
@@ -97,15 +97,15 @@ wire [5:0] dy = div3(dy_screen[7:0]);
 wire [11:0] logo_addr = {1'b0, dy, 5'd0} + {2'b0, dy, 4'd0} + {6'd0, dx};
 
 // =====================================================================
-// Logo BRAM 2304x2 init da logo/logo.mem
+// Logo BRAM 2304x2 init from logo/logo.mem
 // =====================================================================
 reg [1:0] logo_rom [0:2303] /* synthesis ramstyle = "M10K" */;
 initial $readmemb("logo/logo.mem", logo_rom);
 reg [1:0] logo_pix;
 reg       in_logo_now;
-// Pipeline addr 1 clk: spezza il path combinatorio render_x -> div3(mult) ->
-// M10K address (12ns, setup fail @96MHz). Budget pixel = 4 clk, il dato
-// resta pronto ben prima del ce_pix successivo.
+// 1-clk addr pipeline: breaks the combinational path render_x -> div3(mult) ->
+// M10K address (12ns, setup fail @96MHz). Pixel budget = 4 clk, the data
+// is ready well before the next ce_pix.
 reg [11:0] logo_addr_r;
 always @(posedge clk) begin
 	logo_addr_r <= logo_addr;
@@ -113,7 +113,7 @@ always @(posedge clk) begin
 	in_logo_now <= in_logo_ahead;
 end
 
-// Palette logo: pal0=nero (trasparente), pal1=magenta, pal2=cyan, pal3=bianco
+// Logo palette: pal0=black (transparent), pal1=magenta, pal2=cyan, pal3=white
 reg [7:0] lr, lg, lb;
 always @(*) case (logo_pix)
 	2'd0: {lr, lg, lb} = 24'h000000;
@@ -122,14 +122,13 @@ always @(*) case (logo_pix)
 	2'd3: {lr, lg, lb} = 24'hFFFFFF;
 endcase
 
-wire logo_opaque = 1'b1;  // Logo tutto opaco (nero=palette[0] visibile come bordo)
+wire logo_opaque = 1'b1;  // Logo fully opaque (black=palette[0] visible as a border)
 
 // =====================================================================
-// Header "SUPPORTERS" — centrato nel monitor sx (sopra patron scroll).
+// Header "SUPPORTERS" — centered in the left monitor (above the patron scroll).
 // 10 char × 8 = 80 px → ORIGIN_X = 0 + (288-80)/2 = 104
 // =====================================================================
 wire       header_on;
-wire [1:0] header_tier;
 pause_text #(
 	.W_CHARS      (10),
 	.H_CHARS      (1),
@@ -146,20 +145,20 @@ pause_text #(
 	.render_x     (render_x),
 	.render_y     (render_y),
 	.pixel_on     (header_on),
-	.pixel_tier   (header_tier)
+	.pixel_tier   ()
 );
 
 // =====================================================================
-// Patron scroll — centrati nel monitor sx (X=0..288, 288 px).
+// Patron scroll — centered in the left monitor (X=0..288, 288 px).
 // 30 char × 8 = 240 px → ORIGIN_X = 0 + (288-240)/2 = 24
-// Y=40..184 (18 righe), MSG_ROWS=32 (scroll loop)
+// Y=40..184 (18 rows), MSG_ROWS=32 (scroll loop)
 // =====================================================================
 wire       patron_on;
 wire [1:0] patron_tier;
 pause_text #(
 	.W_CHARS       (30),
 	.H_CHARS       (18),
-	.MSG_ROWS      (39),   // 2026-11-06: solo Gold e Silver come Pocket e Kaneko, link a parte in links.txt; = righe di patrons.txt, 2 vuote in fondo prima che ricominci (64 -> 39)
+	.MSG_ROWS      (39),   // 2026-11-06: only Gold and Silver, as on Pocket and Kaneko, links separately in links.txt; = rows of patrons.txt, 2 blank at the end before it starts over (64 -> 39)
 	.ORIGIN_X      (10'd24),
 	.ORIGIN_Y      (9'd48),
 	.SCROLL_EN     (1),
@@ -177,12 +176,12 @@ pause_text #(
 );
 
 // =====================================================================
-// Links statici — centrati nel monitor dx (X=576..864, 288 px).
+// Static links — centered in the right monitor (X=576..864, 288 px).
 // 32 char × 8 = 256 px → ORIGIN_X = 576 + (288-256)/2 = 592
-// 17 righe × 8 = 136 px, da Y=16
+// 17 rows × 8 = 136 px, from Y=16
 // =====================================================================
 wire       links_on;
-wire [1:0] links_tier;  // unused, links sempre cyan (uniformi)
+wire [1:0] links_tier;  // unused, links always cyan (uniform)
 pause_text #(
 	.W_CHARS      (32),
 	.H_CHARS      (17),
@@ -202,39 +201,39 @@ pause_text #(
 	.pixel_tier   (links_tier)
 );
 
-// Palette tier per i patron (4 livelli):
-//   tier 0 = bianco  (default, nessun tier)
-//   tier 1 = bronzo  ($3 — base supporters)
-//   tier 2 = argento ($7 — silver supporters)
-//   tier 3 = oro     (futuro gold supporters)
+// Tier palette for the patrons (4 levels):
+//   tier 0 = white   (default, no tier)
+//   tier 1 = bronze  ($3 — base supporters)
+//   tier 2 = silver  ($7 — silver supporters)
+//   tier 3 = gold    (future gold supporters)
 function [23:0] tier_color;
 	input [1:0] tier;
 	begin
 		case (tier)
-			2'd0: tier_color = 24'hFFFFFF;  // bianco (etichette tier + honorable + URL link)
-			2'd1: tier_color = 24'h00E6E4;  // azzurrino/cyan (bronze + label link)
-			2'd2: tier_color = 24'hFF00FF;  // magenta (silver, tier medio)
-			2'd3: tier_color = 24'hFFD700;  // oro (gold, tier alto)
+			2'd0: tier_color = 24'hFFFFFF;  // white (tier labels + honorable + link URLs)
+			2'd1: tier_color = 24'h00E6E4;  // light blue/cyan (bronze + link labels)
+			2'd2: tier_color = 24'hFF00FF;  // magenta (silver, middle tier)
+			2'd3: tier_color = 24'hFFD700;  // gold (gold, top tier)
 		endcase
 	end
 endfunction
 
-// Colori testi:
-//   header   = giallo/oro (FFD700) — stile Taito
-//   patron   = colore tier (palette sopra)
-//   links    = colore tier (label azzurrino, URL bianco)
+// Text colors:
+//   header   = yellow/gold (FFD700) — Taito style
+//   patron   = tier color (palette above)
+//   links    = tier color (light blue label, white URL)
 wire [23:0] header_rgb = 24'hFFD700;
 wire [23:0] patron_rgb = tier_color(patron_tier);
 wire [23:0] links_rgb  = tier_color(links_tier);
 
-// Priorità mux: logo > header > patron > links > dim > raw
+// Mux priority: logo > header > patron > links > dim > raw
 wire text_on = header_on | patron_on | links_on;
 wire [23:0] text_rgb = header_on ? header_rgb :
                        links_on  ? links_rgb  :
                                    patron_rgb;
 
 // =====================================================================
-// Output mux combinatoriale puro (no shift sul path video!)
+// Pure combinational output mux (no shift on the video path!)
 // =====================================================================
 wire [7:0] dim_r = {1'b0, rgb_r_in[7:1]};
 wire [7:0] dim_g = {1'b0, rgb_g_in[7:1]};

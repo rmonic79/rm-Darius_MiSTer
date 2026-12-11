@@ -56,9 +56,9 @@ module darius_ddram
 	input            rd_req3,
 	output reg       rd_ack3 = 0,
 
-	// Port 4: 32-bit fetch dedicato (sprite ROM)
-	// Diverso dai port 1-3 (8-bit) per evitare 4× round-trip su sprite-row.
-	// Cache 8-byte come gli altri, ma dout4 espone 32-bit selezionati da rdaddr4[2].
+	// Port 4: dedicated 32-bit fetch (sprite ROM)
+	// Different from ports 1-3 (8-bit) to avoid 4× round-trips on sprite-row.
+	// 8-byte cache like the others, but dout4 exposes 32 bits selected by rdaddr4[2].
 	input     [27:0] rdaddr4,
 	output reg [31:0] dout4 = 0,
 	input            rd_req4,
@@ -75,9 +75,9 @@ reg  [7:0] ram_burst;
 reg [63:0] ram_q, next_q, ram_q2, next_q2, ram_q3, next_q3, ram_q4, next_q4;
 reg [63:0] ram_data;
 reg [27:0] ram_address;
-// cache_addr* inizializzati a '1 (tutti 1) cosi' il primo confronto cache fallisce
-// SEMPRE e forza un fetch reale dal DDRAM. Senza questo init, al power-up
-// cache_addr=0 e rdaddr=0 → match falso → Z80 legge ram_q=0 (8 NOP) invece della ROM.
+// cache_addr* initialized to '1 (all ones) so the first cache compare ALWAYS fails
+// and forces a real fetch from DDRAM. Without this init, at power-up
+// cache_addr=0 and rdaddr=0 → false match → Z80 reads ram_q=0 (8 NOPs) instead of the ROM.
 reg [27:0] cache_addr  = '1;
 reg [27:0] cache_addr2 = '1;
 reg [27:0] cache_addr3 = '1;

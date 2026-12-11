@@ -4,43 +4,43 @@
 */
 
 //============================================================================
-//  ss_ddr_gate — Gate DDR del savestate, TRASPARENTE per costruzione.
+//  ss_ddr_gate — Savestate DDR gate, TRANSPARENT by construction.
 //
-//  Modulo generico cross-core (estratto da boogwings_top.sv, verificato HW).
-//  Multiplexa i segnali DDRAM_* tra il MASTER DEL GIOCO (arbitro/ddram_4port) e
-//  il MASTER DEL SAVESTATE (memory_stream), concedendo il bus al SS solo a
-//  confine pulito e restituendolo senza perdere transazioni.
+//  Generic cross-core module (extracted from boogwings_top.sv, verified on HW).
+//  Multiplexes the DDRAM_* signals between the GAME MASTER (arbiter/ddram_4port) and
+//  the SAVESTATE MASTER (memory_stream), granting the bus to the SS only at a
+//  clean boundary and handing it back without losing transactions.
 //
-//  === REGOLA DI TRASPARENZA (invariante, NON violare) ===
-//  A SS inattivo (ss_busy=0) il modulo e' INERTE: hold/grant restano 0 e il MUX
-//  da' sempre il bus al gioco -> comportamento bit-identico al baseline.
-//  La DISCESA di hold/grant dipende SOLO da segnali INTERNI al SS
-//  (ss_busy, ss_tx_inflight), MAI dal traffico DDR del gioco. Cablare la discesa
-//  sul traffico del gioco (bus-quiet) affama i client DDR (es. OKI) perche' a
-//  gioco normale il bus non e' mai quiet -> grant latchato (bug effetti sonori).
+//  === TRANSPARENCY RULE (invariant, do NOT violate) ===
+//  With the SS inactive (ss_busy=0) the module is INERT: hold/grant stay 0 and the MUX
+//  always gives the bus to the game -> behaviour bit-identical to the baseline.
+//  The FALL of hold/grant depends ONLY on signals INTERNAL to the SS
+//  (ss_busy, ss_tx_inflight), NEVER on the game's DDR traffic. Wiring the fall
+//  to the game traffic (bus-quiet) starves the DDR clients (e.g. OKI) because during
+//  normal gameplay the bus is never quiet -> latched grant (sound effects bug).
 //
-//  ss_bus_quiet (traffico gioco) e' ammesso SOLO sulla SALITA del grant: serve a
-//  drenare l'arbitro PRIMA di prendere il bus (latch-on-drain), immune al
-//  deadlock cold-boot (sotto hold l'arbitro non azzera i rd_req pendenti, quindi
-//  attendere rd_ack==rd_req appenderebbe il restore al primo cache-miss).
+//  ss_bus_quiet (game traffic) is allowed ONLY on the RISE of the grant: it is used to
+//  drain the arbiter BEFORE taking the bus (latch-on-drain), immune to the
+//  cold-boot deadlock (under hold the arbiter does not clear the pending rd_req, so
+//  waiting for rd_ack==rd_req would hang the restore at the first cache-miss).
 //
-//  NB: stesso dominio di clock di DDRAM (DDRAM_CLK = clk). Nessun CDC.
+//  NB: same clock domain as DDRAM (DDRAM_CLK = clk). No CDC.
 //============================================================================
 
 `timescale 1ns / 1ps
 
 module ss_ddr_gate #(
-	parameter integer AW       = 29,  // larghezza DDRAM_ADDR
-	parameter integer DRAIN_TH = 3    // cicli di bus fermo richiesti prima del grant
+	parameter integer AW       = 29,  // DDRAM_ADDR width
+	parameter integer DRAIN_TH = 3    // idle-bus cycles required before the grant
 ) (
 	input  wire           clk,
 	input  wire           reset,
 
-	// Stato savestate (segnali INTERNI al SS — gli unici trigger ammessi)
+	// Savestate state (signals INTERNAL to the SS — the only allowed triggers)
 	input  wire           ss_busy,        // memory_stream busy (save_state_data.busy)
-	input  wire           ss_tx_inflight, // transazione SS in volo (ss_ddr.read | ss_ddr.write)
+	input  wire           ss_tx_inflight, // SS transaction in flight (ss_ddr.read | ss_ddr.write)
 
-	// Master GIOCO (arbitro/ddram_4port)
+	// GAME master (arbiter/ddram_4port)
 	input  wire [7:0]     game_burstcnt,
 	input  wire [AW-1:0]  game_addr,
 	input  wire           game_rd,
@@ -48,7 +48,7 @@ module ss_ddr_gate #(
 	input  wire [7:0]     game_be,
 	input  wire           game_we,
 
-	// Master SAVESTATE (memory_stream via ss_ddr)
+	// SAVESTATE master (memory_stream via ss_ddr)
 	input  wire [7:0]     ss_burstcnt,
 	input  wire [AW-1:0]  ss_addr,
 	input  wire           ss_rd,
@@ -56,11 +56,11 @@ module ss_ddr_gate #(
 	input  wire [7:0]     ss_be,
 	input  wire           ss_we,
 
-	// Stato fisico del bus DDR (per il drenaggio e il rilascio pulito)
+	// Physical state of the DDR bus (for draining and clean release)
 	input  wire           DDRAM_BUSY,
-	input  wire           DDRAM_DOUT_READY,  // beat di lettura dal controller (conteggio burst in volo)
+	input  wire           DDRAM_DOUT_READY,  // read beat from the controller (in-flight burst count)
 
-	// Uscite verso il controller DDR3 (mux'd)
+	// Outputs to the DDR3 controller (mux'd)
 	output wire [7:0]     DDRAM_BURSTCNT,
 	output wire [AW-1:0]  DDRAM_ADDR,
 	output wire           DDRAM_RD,
@@ -68,17 +68,17 @@ module ss_ddr_gate #(
 	output wire [7:0]     DDRAM_BE,
 	output wire           DDRAM_WE,
 
-	// Controllo verso l'arbitro / memory_stream
-	output reg            ss_hold,        // 1: blocca l'emissione dell'arbitro
-	output reg            ss_ddr_grant    // 1: il MUX devia DDRAM_* al SS
+	// Control to the arbiter / memory_stream
+	output reg            ss_hold,        // 1: blocks the arbiter from issuing
+	output reg            ss_ddr_grant    // 1: the MUX routes DDRAM_* to the SS
 );
 
-// DRAIN-HOLE FIX: una read DDR e' uno STROBE di 1 clk, ma i beat di risposta arrivano
-// dopo la latenza del controller (decine di clk) con RD=WE=0 e BUSY spesso 0 -> il
-// vecchio quiet (~RD&~WE&~BUSY) contava "fermo" CON un burst in volo: il grant saliva
-// a meta' transazione e memory_stream catturava i beat del GIOCO come header/dati dello
-// stream (restore corrotto). Conto i beat attesi: +burstcnt su read accettata (pre-grant
-// = read del gioco), -1 su ogni DDRAM_DOUT_READY finche' pending>0. Quiet solo a zero.
+// DRAIN-HOLE FIX: a DDR read is a 1-clk STROBE, but the response beats arrive
+// after the controller latency (tens of clks) with RD=WE=0 and BUSY often 0 -> the
+// old quiet (~RD&~WE&~BUSY) counted "idle" WITH a burst in flight: the grant rose
+// mid-transaction and memory_stream captured the GAME's beats as header/data of the
+// stream (corrupted restore). Count the expected beats: +burstcnt on an accepted read (pre-grant
+// = game read), -1 on each DDRAM_DOUT_READY while pending>0. Quiet only at zero.
 reg [8:0] game_beats_pending = 9'd0;
 always @(posedge clk) begin
 	if (reset) begin
@@ -93,8 +93,8 @@ always @(posedge clk) begin
 	end
 end
 
-// "bus quiet" = NESSUNA transazione DDR fisica in volo, BEAT PENDENTI COMPRESI. Letto
-// post-MUX: con grant=0 DDRAM_RD/WE valgono game_* (l'arbitro) -> transazioni del gioco.
+// "bus quiet" = NO physical DDR transaction in flight, PENDING BEATS INCLUDED. Read
+// post-MUX: with grant=0 DDRAM_RD/WE equal game_* (the arbiter) -> game transactions.
 wire ss_bus_quiet = ~DDRAM_RD & ~DDRAM_WE & ~DDRAM_BUSY & (game_beats_pending == 9'd0);
 
 reg [3:0] ss_drain_cnt = 4'd0;
@@ -105,24 +105,24 @@ always @(posedge clk) begin
 		ss_ddr_grant <= 1'b0;
 		ss_drain_cnt <= 4'd0;
 	end else begin
-		// HOLD: alto per tutta la richiesta SS (blocca l'emissione dell'arbitro; le richieste
-		// client restano pendenti, NON congelate a meta'). Scende appena il SS non e' piu' attivo
-		// e non ha transazioni raw in volo. NON dipende dal traffico DDR del gioco.
+		// HOLD: high for the whole SS request (blocks the arbiter from issuing; the client
+		// requests stay pending, NOT frozen halfway). Falls as soon as the SS is no longer active
+		// and has no raw transactions in flight. Does NOT depend on the game's DDR traffic.
 		if (ss_busy) ss_hold <= 1'b1;
 		else if (~ss_tx_inflight) ss_hold <= 1'b0;
 
-		// DRAIN: con hold alto e SS non ancora concesso, conto i cicli di bus fermo. Se riparte
-		// una transazione (l'arbitro stava finendo un burst lanciato prima dell'hold), ricomincio.
-		// Saturo alla soglia (no wrap). Qui ss_bus_quiet e' lecito: drena l'arbitro del gioco.
+		// DRAIN: with hold high and the SS not yet granted, count the idle-bus cycles. If a
+		// transaction restarts (the arbiter was finishing a burst issued before the hold), start over.
+		// Saturate at the threshold (no wrap). Here ss_bus_quiet is legitimate: it drains the game's arbiter.
 		if (ss_hold & ~ss_ddr_grant & ss_busy)
 			ss_drain_cnt <= ss_bus_quiet ? (ss_drain_cnt == DRAIN_TH[3:0] ? DRAIN_TH[3:0] : ss_drain_cnt + 4'd1) : 4'd0;
 		else
 			ss_drain_cnt <= 4'd0;
 
-		// GRANT (LATCH): si alza quando il bus del gioco e' drenato stabile, poi RESTA alto fino a
-		// fine SS. Scende SOLO quando il SS non e' piu' attivo e non ha transazioni raw in volo —
-		// NON dipende da ss_bus_quiet (a gioco normale non arriva mai -> client DDR affamati). A
-		// SS-inattivo: ss_busy=0 & ss_tx_inflight=0 -> grant cade e resta 0 -> MUX sempre al gioco.
+		// GRANT (LATCH): rises when the game's bus is stably drained, then STAYS high until the
+		// end of the SS. Falls ONLY when the SS is no longer active and has no raw transactions in flight —
+		// it does NOT depend on ss_bus_quiet (during normal gameplay it never comes -> DDR clients starved). With
+		// SS inactive: ss_busy=0 & ss_tx_inflight=0 -> grant falls and stays 0 -> MUX always to the game.
 		if (ss_hold & ss_busy & (ss_drain_cnt >= DRAIN_TH[3:0])) ss_ddr_grant <= 1'b1;
 		else if (~ss_busy & ~ss_tx_inflight) ss_ddr_grant <= 1'b0;
 	end

@@ -38,32 +38,32 @@
 //   msg_rom:  W_CHARS × MSG_ROWS bytes (1 M10K if < ~4 KB)
 
 module pause_text #(
-	parameter        W_CHARS      = 41,           // larghezza area in char (8 px ciascuno)
-	parameter        H_CHARS      = 18,           // altezza area visibile in char
-	parameter        MSG_ROWS     = 18,           // righe totali nel buffer (>= H_CHARS)
-	parameter [9:0]  ORIGIN_X     = 10'd16,       // pixel X dell'angolo top-left
-	parameter [8:0]  ORIGIN_Y     = 9'd40,        // pixel Y dell'angolo top-left
-	parameter        SCROLL_EN    = 0,            // 0=statico, 1=scroll verticale
-	parameter        SCROLL_PERIOD = 3,           // 1 pixel ogni N frame (se SCROLL_EN=1)
+	parameter        W_CHARS      = 41,           // area width in chars (8 px each)
+	parameter        H_CHARS      = 18,           // visible area height in chars
+	parameter        MSG_ROWS     = 18,           // total rows in the buffer (>= H_CHARS)
+	parameter [9:0]  ORIGIN_X     = 10'd16,       // X pixel of the top-left corner
+	parameter [8:0]  ORIGIN_Y     = 9'd40,        // Y pixel of the top-left corner
+	parameter        SCROLL_EN    = 0,            // 0=static, 1=vertical scroll
+	parameter        SCROLL_PERIOD = 3,           // 1 pixel every N frames (if SCROLL_EN=1)
 	parameter        FONT_FILE    = "logo/font_darius.hex",
 	parameter        MSG_FILE     = "logo/links.mem"
 ) (
 	input  wire        clk,
-	input  wire        active,        // overlay attivo (pause & ~clean)
-	input  wire        vblank_pulse,  // 1 ciclo per frame, per tick scroll
+	input  wire        active,        // overlay active (pause & ~clean)
+	input  wire        vblank_pulse,  // 1 cycle per frame, for the scroll tick
 
 	input  wire [9:0]  render_x,
 	input  wire [8:0]  render_y,
 
-	output reg         pixel_on,      // 1 = pixel acceso del char
-	output reg  [1:0]  pixel_tier     // tier color (0..3) per il pixel corrente
+	output reg         pixel_on,      // 1 = lit pixel of the char
+	output reg  [1:0]  pixel_tier     // tier color (0..3) for the current pixel
 );
 
 localparam W_PX = W_CHARS * 8;
 localparam H_PX = H_CHARS * 8;
 
 // =====================================================================
-// Scroll counter: pixel offset verticale (0..MSG_ROWS*8-1, wrap continuo)
+// Scroll counter: vertical pixel offset (0..MSG_ROWS*8-1, continuous wrap)
 // =====================================================================
 localparam MSG_PX = MSG_ROWS * 8;
 localparam SCRPOSW = $clog2(MSG_PX + 1);
@@ -89,24 +89,24 @@ always @(posedge clk) begin
 end
 
 // =====================================================================
-// Read-ahead su render_x per allineare la pipeline BRAM (3 registri)
-// 03/11, 48 MHz (2 clk per pixel invece di 4): 2 pixel avanti (era 1); con 1 il testo usciva 1 pixel a destra rispetto
-// al core a 96 MHz. Misurato col banco 96 vs 48 di tutto il percorso video (tb_chain, pixel per pixel).
+// Read-ahead on render_x to align the BRAM pipeline (3 registers)
+// 03/11, 48 MHz (2 clk per pixel instead of 4): 2 pixels ahead (was 1); with 1 the text came out 1 pixel to the right compared
+// with the 96 MHz core. Measured with the 96 vs 48 bench of the whole video path (tb_chain, pixel by pixel).
 // =====================================================================
 wire [9:0] x_ahead = render_x + 10'd2;
 
-// In-bounds check (su pixel ahead)
+// In-bounds check (on the ahead pixel)
 wire in_area_ahead = active &&
 	(x_ahead   >= ORIGIN_X) && (x_ahead   < ORIGIN_X + W_PX) &&
 	(render_y  >= ORIGIN_Y) && (render_y  < ORIGIN_Y + H_PX);
 
-// Pixel relativi all'area (0..W_PX-1, 0..H_PX-1)
+// Pixels relative to the area (0..W_PX-1, 0..H_PX-1)
 wire [9:0] dx = x_ahead - ORIGIN_X;
 wire [9:0] dy_rel = {1'b0, render_y} - {1'b0, ORIGIN_Y};
 
-// Y effettiva (con scroll wrap)
+// Effective Y (with scroll wrap)
 // SCROLL_EN=1: dy_eff = (dy_rel + scrpos) mod MSG_PX
-// SCROLL_EN=0: dy_eff = dy_rel (sempre nel buffer di H_CHARS×8)
+// SCROLL_EN=0: dy_eff = dy_rel (always within the H_CHARS×8 buffer)
 wire [SCRPOSW-1:0] dy_sum   = dy_rel[SCRPOSW-1:0] + scrpos;
 wire [SCRPOSW-1:0] dy_wrap  = (dy_sum >= MSG_PX) ? (dy_sum - MSG_PX) : dy_sum;
 wire [SCRPOSW-1:0] dy_eff   = SCROLL_EN ? dy_wrap : dy_rel[SCRPOSW-1:0];
@@ -120,7 +120,7 @@ wire [$clog2(MSG_ROWS+1)-1:0] char_row = dy_eff[SCRPOSW-1:3];
 wire [2:0]                    pix_row = dy_eff[2:0];
 
 // =====================================================================
-// MSG ROM: W_CHARS × MSG_ROWS word, 9-bit per char (2 bit tier + 7 bit ASCII)
+// MSG ROM: W_CHARS × MSG_ROWS words, 9-bit per char (2 bit tier + 7 bit ASCII)
 // =====================================================================
 localparam MSG_DEPTH = W_CHARS * MSG_ROWS;
 localparam MSG_AW    = $clog2(MSG_DEPTH);
@@ -136,13 +136,13 @@ wire [1:0] msg_tier  = msg_q[8:7];
 wire [6:0] msg_ascii = msg_q[6:0];
 
 // =====================================================================
-// FONT ROM: 1024 byte = 128 char × 8 row
-// Stessa BRAM per tutte le istanze grazie a init file shared.
+// FONT ROM: 1024 bytes = 128 chars × 8 rows
+// Same BRAM for all instances thanks to the shared init file.
 // =====================================================================
 (* ramstyle = "M10K" *) reg [7:0] font_rom [0:1023];
 initial $readmemh(FONT_FILE, font_rom);
 
-// pix_row deve essere ritardato 1 ciclo per allinearsi con msg_q
+// pix_row must be delayed 1 cycle to line up with msg_q
 reg [2:0] pix_row_d;
 reg [2:0] pix_col_d;
 reg       in_area_d;
@@ -160,7 +160,7 @@ always @(posedge clk) begin
 	tier_d   <= msg_tier;
 end
 
-// pix_col va ritardato di 2 cicli totali (msg_q→font_addr→font_row)
+// pix_col must be delayed by 2 cycles in total (msg_q→font_addr→font_row)
 reg [2:0] pix_col_dd;
 reg       in_area_dd;
 reg [1:0] tier_dd;
@@ -170,7 +170,7 @@ always @(posedge clk) begin
 	tier_dd    <= tier_d;
 end
 
-// Output: bit pix_col_dd del font_row corrente, gated da in_area
+// Output: bit pix_col_dd of the current font_row, gated by in_area
 always @(posedge clk) begin
 	pixel_on   <= in_area_dd && font_row[7 - pix_col_dd];
 	pixel_tier <= tier_dd;

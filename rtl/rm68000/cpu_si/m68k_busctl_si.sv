@@ -59,6 +59,7 @@ module m68k_busctl_si (
   output logic [15:0] edb,                // read data (for dbin<-edb)
   output logic        iack_vec,           // end of an IACK cycle (FC=7) terminated by DTACK: the vector number is in edb[7:0] (VPA = autovector)
   output logic        iack_spur,          // end of an IACK cycle (FC=7) terminated by BERR: spurious interrupt, vector 24 (MC68000UM 6.3.2, 6.3.4)
+  output logic        iack_done,          // end of an IACK cycle (FC=7), however terminated (DTACK, VPA or BERR): the level 7 edge is cleared there
   output logic        iack_acc,           // the current word performs the IACK access (acc_type ak): no address error on the odd address 0xFFFFF1+2*level
   output logic        edb_valid,          // rd_capture of the FSM
   output logic        bus_active,
@@ -85,6 +86,7 @@ module m68k_busctl_si (
   assign phase_ev = ph[0] ? cen2 : cen;
   logic started;          // the cycle of this word has already been requested (t: avoids double requests with the stall)
   logic g0_hold;          // wait after an address error (g0_cnt): no request while it is high
+  logic frozen;           // hold with the bus idle (HALT, arbitration, double fault): no bus cycle starts
   logic [2:0]  st_dbg; logic at_s7;   // at_s7 = (st == S7) registered in the FSM together with st
   logic        bus_done, rmw_hold, rd_cap;
   logic [15:0] rdata;
@@ -96,14 +98,15 @@ module m68k_busctl_si (
   logic s1_tick;  // S1 of the cycle just requested (never in the RMW write half): address error, A0 and SSW are decided here
   assign s1_tick = cen2 & (st_dbg == 3'd1) & ~rmw_wr & ~rmw_hold;   /* st_dbg is st[2:0]: code 9 would alias S1 but is never used (the RMW wait is S8, st_dbg 0), so ~rmw_hold is redundant */
   assign done_now  = at_s7 & cen2;   // at_s7 = (st == S7) registered in the FSM (S7 is not IDLE: bus_active implicit); the RMW write half also ends at S7
-  assign iack_vec  = done_now & (fc_r == 3'b111) & vpa_n & ~berr_pend;   // vectored interrupt: IACK terminated by DTACK, vector number on the data bus (docs/interrupt-acknowledge.md §4.4)
+  assign iack_done = done_now & (fc_r == 3'b111);   // end of an IACK cycle, however terminated: the inner term of iack_vec below
+  assign iack_vec  = iack_done & vpa_n & ~berr_pend;   // vectored interrupt: IACK terminated by DTACK, vector number on the data bus (docs/interrupt-acknowledge.md §4.4)
   // IACK terminated by BERR = spurious interrupt (MC68000UM 6.3.2 p. 6-12, 6.3.4 p. 6-13, table 6-2 note 3):
   // vector 24 and short frame of the normal exception, no bus error (berr_ev and g0_cnt excluded for FC = 7)
   assign iack_spur = done_now & (fc_r == 3'b111) & berr_pend;
   assign wait_done = c_ft_q & ~((at_s7 & cen2 & ~discard) | done_l);   // c_ft_q = c_f | c_t from a flop; discard: done of the address error cycle of an 'i' word
   logic wait_free;   // i/t word with the previous access still in progress: waits for the free bus before requesting
   logic rmw_ok;   // RMW: the write request starts at the second cen in ph0 (one clock later, like the 68000: S12 after S8-S11)
-  assign wait_free = (c_i | c_t) & (ph == 2'd0) & ~started & ((bus_active & ~(rmw_hold & rmw_ok)) | g0_hold);   // while waiting for RMW the write can start; g0_hold: wait after address error
+  assign wait_free = (c_i | c_t) & (ph == 2'd0) & ~started & ((bus_active & ~(rmw_hold & rmw_ok)) | g0_hold | frozen);   // while waiting for RMW the write can start; g0_hold: wait after address error; frozen: HALT or arbitration, the word waits in phase 0
   logic ph3_q;   // (ph == 3) registered from the next value of ph: exact at every clock, one level fewer on en and stall
   assign stall = (ph3_q & wait_done) | wait_free;   // ph3_q = (ph == 3) registered from the next value; the phase stays still on ph3 until S7 arrives
   assign en    = ph3_q & cen2 & ~wait_done;  // one LUT6: ph3_q, cen2, c_ft_q, at_s7, discard, done_l. S7 always falls on a cen2, so the ph3<->cen2 parity is preserved
@@ -119,44 +122,63 @@ module m68k_busctl_si (
   end
 `endif
   // request: in ph0 (cen) of the i/t words, only once per word
-  // HALT / arbitration: with the bus idle and HALTn low, BGACKn low or a grant in progress (BGn low) the CPU does not start cycles and the
-  // microcycle stays still (frozen); the cycle in progress always ends (bus_active). BGn: asserted at cen with BRn low if the bus is
-  // active and the FSM is not in S1 (AS asserted from S2: MC68000UM 5.2.2 p. 5-15 "as soon as possible", also during a cycle,
-  // fig. 5-19) or free without a request in that cen (the req cen = cycle decided, AS not yet asserted: BG at the next cen, one
-  // clock later than the normal case, fig. 5-21 p. 5-16); removed when the master confirms (BGACKn low) or withdraws the request.
-  // With two phases the cens never see S1 (it lies between a cen and the cen2): BG falls together with AS at S2; with a single phase (cen = cen2 every
-  // tick) the term st_dbg != 1 (S1 only: code 9 is never used) avoids BG one tick before AS if BR falls in the req cen.
-  // A grant with the bus idle also in the req cen would show BG, with AS still high, to a master that would then take the bus
-  // while the cycle is starting (BGACK together with the processor's AS). bus_tri: outputs in high impedance while BGACKn is low.
+  // HALT / arbitration, as measured on the reference core (pins only, 2026-12-08: blocks of every length from every bus
+  // cycle and phase; docs/bus-control-signals.md). HALTn, BGACKn and BRn are sampled at cen (halt_s, bgack_s, br_s) and act
+  // from the next cen, at assertion and at release. While one of them holds (hold_core) no bus cycle starts: the i/t word
+  // waits in phase 0 (wait_free); the cycle in progress always ends and the words without a bus request keep running.
+  // BGn: asserted at a cen with br_s, but not at the cen that ends the first clock of a bus cycle (FSM in S1 or S2, AS is
+  // asserted there: MC68000UM 5.2.2, fig. 5-21, one clock later; not in the write half of an RMW cycle, where AS stays
+  // asserted). It stays asserted at least two clocks (bg_g1 = first clock of the grant, in which no cycle starts) and is
+  // removed at the first later cen with bgack_s or without br_s. If br_s is still there one clock after, BG is given
+  // again, also with bgack_s (the grant to the next requester while the master holds the bus): that grant (bg_ak) is
+  // removed only by the withdrawal of BR, or by a BGACK asserted anew.
+  // BERR low with the bus idle is the only hold that stops the whole microcycle (bfrz).
+  // bus_tri in arbitration: bus_t is the T of the state diagram of the manual (MC68000UM fig. 5-18: 1 in every state but
+  // the idle one, that is from the grant until one clock after the last of BR and BGACK is seen negated); the buses are
+  // in high impedance when T is asserted and no cycle is in progress (note 2 of the figure; fig. 5-19, 5-20).
   // Retry of a bus cycle (MC68000UM 5.4.2 p. 5-26, Table 5-1 case 5): BERR with HALT at the termination. The FSM terminates
   // the cycle without a completion (at_s7 stays 0: no done, no bus error, no g0 count), keeps the bus and waits in S7;
   // fsm_retry is high from the decision to the restart: berr_pend is dropped (the BERR of the aborted run must not become a
   // bus error at the completion of the rerun) and the processor counts as halted while HALT is asserted. The restart needs
   // the same conditions as a new cycle (rerun_ok = ~hold_core). With BERR tied high fsm_retry is a constant 0: no cost.
-  logic frozen, hold_core, rerun_ok, fsm_retry, fsm_rt_wait;
+  logic hold_core, rerun_ok, fsm_retry, fsm_rt_wait;
+  logic fsm_berr_term, fsm_berr_late, fsm_berr_s;   // from the bus FSM: bus error termination, repeated run of a late BERR, BERR sample
+  logic halt_s, bgack_s, br_s;   // HALTn, BGACKn, BRn sampled at cen (active high)
+  logic bus_t;                  // T of the bus arbitration unit (MC68000UM fig. 5-18)
+  logic bg_g1, bg_ak;           // first clock of the grant; grant given with BGACK already sampled (BGACK does not remove it)
+  logic bg_go;                  // BG may be asserted at this cen
+  assign bg_go = br_s & ~(bus_active & ((st_dbg == 3'd1) | ((st_dbg == 3'd2) & ~rmw_wr)));
+  logic bfrz;                   // BERR low with the bus idle: the whole microcycle stands still (as measured on the reference core)
+  assign bfrz = ~berr_n & ~bus_active;
   // BERR still asserted after the aborted cycle: "After the aborted bus cycle is terminated and BERR is negated, the
   // processor enters exception processing" (MC68000UM 5.4.1 p. 5-24); until then the buses stay released (bus_tri) and no
-  // cycle starts (frozen, at bus free only). One input more on hold_core (five, one LUT); with BERR tied high it vanishes.
-  assign hold_core = ~halt_n | halt_int | ~bgack_n | ~bg_n | ~berr_n;
+  // cycle starts and the microcycle stands still (bfrz, at bus free only); the count of the entry into the bus error routine
+  // (g0_cnt, below) stands still too: the entry is delayed by one clock for every clock of BERR low.
+  assign hold_core = halt_s | halt_int | bgack_s | br_s | bg_g1;
   assign frozen   = hold_core & ~bus_active;
   assign rerun_ok = ~hold_core;
-  // bus_tri: the address and data buses are in the high-impedance state. Bus granted (BGACK, 5.2: address, data and the
+  // bus_tri: the address and data buses are in the high-impedance state. Bus granted (bus_t with no cycle in progress, 5.2: address, data and the
   // control signals); processor halted with the bus idle, by HALT or by the double bus fault ("While the processor is halted,
   // the address bus and the data bus signals are placed in the high-impedance state", 5.4.3 p. 5-27; 5.4.4); retry wait
   // ("puts the address and data lines in the high-impedance state ... until HALT is negated", 5.4.2 p. 5-26, until S0 of the
   // retried cycle); BERR still asserted after the cycle it terminated ("As long as BERR remains asserted, the data and address
   // buses are in the high-impedance state", 5.4.1 p. 5-24). Outside bus arbitration the control signals stay driven: FC holds,
   // AS, UDS, LDS and R/W negated (figures 5-27 and 5-29). Where bus_tri is left unconnected the logic below has no fanout.
-  assign bus_tri  = ~bgack_n | ((~halt_n | halt_int) & ~bus_active) | fsm_rt_wait | (~berr_n & ~bus_active);
-  assign halted_n = ~((~halt_n | halt_int) & (~bus_active | fsm_retry));
+  assign bus_tri  = (bus_t & ~bus_active) | ((~halt_n | halt_int) & ~bus_active) | fsm_rt_wait | (~berr_n & ~bus_active);
+  assign halted_n = ~halt_int;   // driven only after a double bus fault (MC68000UM 5.4.3, 5.4.4); an external HALT and a retry do not show here, as on the reference core
   always_ff @(posedge clk or negedge rst_n) begin
-    if (!rst_n) bg_n <= 1'b1;
+    if (!rst_n) begin bg_n <= 1'b1; halt_s <= 1'b0; bgack_s <= 1'b0; br_s <= 1'b0; bg_g1 <= 1'b0; bg_ak <= 1'b0; bus_t <= 1'b0; end
     else if (cen) begin
-      if (br_n || !bgack_n) bg_n <= 1'b1;
-      else if ((bus_active && (st_dbg != 3'd1)) || (!bus_active && !req)) bg_n <= 1'b0;
+      halt_s <= ~halt_n; bgack_s <= ~bgack_n; br_s <= ~br_n;
+      bg_g1 <= bg_n & bg_go;
+      // T: the next state is not the idle one: BG asserted next, or BGACK sampled (entered from idle only outside the first clock of a bus cycle: note 1 of fig. 5-18)
+      bus_t <= (bg_n ? bg_go : (bg_g1 | ~((bgack_s & ~bg_ak) | ~br_s))) | (bgack_s & (bus_t | ~(bus_active & ((st_dbg == 3'd1) | ((st_dbg == 3'd2) & ~rmw_wr)))));
+      bg_ak <= (bg_n & bg_go) ? bgack_s : (bg_ak & bgack_s);
+      if (bg_n) bg_n <= ~bg_go;
+      else if (!bg_g1 && ((bgack_s && !bg_ak) || !br_s)) bg_n <= 1'b1;
     end
   end
-  assign req = (c_i | c_t) & (ph == 2'd0) & cen & ~started & ~frozen & ~g0_hold & (~bus_active | (rmw_hold & rmw_ok));
+  assign req = (c_i | c_t) & (ph == 2'd0) & cen & ~started & ~frozen & ~bfrz & ~g0_hold & (~bus_active | (rmw_hold & rmw_ok));
   // address error: word/long access to an odd address (not IACK). The cycle still runs its address phase (AS, address, FC,
   // R/W) without data strobes and without write data, and ends by itself at the first S5 without DTACK (FSM nostrobe,
   // docs/exceptions.md §8). The error is decided at S1 (aerr_ev) and enters the bser routine through exc (aerr_l).
@@ -178,7 +200,7 @@ module m68k_busctl_si (
   // cycle during which no request starts (the 't' word of the routine stalls in ph0). That is the address error case.
   // Bus error: same mechanism, 10 clocks (first push 56 ticks after the AS of the cycle); not for an IACK cycle (spurious interrupt).
   // Double fault (dfault from the top: berr/aerr inside the bus/address error routine): halt_int 16 ticks after the done of the aborted
-  // cycle (halted_n at +16 on the reference core), microcycle still (frozen) and halted_n low until reset; no other bus cycle.
+  // cycle (halted_n at +16 on the reference core), no other bus cycle starts (frozen) and halted_n low until reset.
   logic aerr_pend, berr_pend, halt_int, cyc_g0; logic [3:0] g0_cnt;
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin aerr_pend <= 1'b0; berr_pend <= 1'b0; g0_cnt <= 4'd0; halt_int <= 1'b0; cyc_g0 <= 1'b0; dfault <= 1'b0; end
@@ -186,10 +208,13 @@ module m68k_busctl_si (
       if (req) cyc_g0 <= g0_busy;   // the cycle started inside the bus/address error routine
       dfault <= dfault | (g0_busy & aerr_q) | (g0_busy & done_now & berr_pend & cyc_g0);   // double fault (until reset); aerr_q registered: no AOB cone
       if (s1_tick && aerr_c) aerr_pend <= 1'b1; else if (done_now) aerr_pend <= 1'b0;   // at S1
-      if (done_now || fsm_retry) berr_pend <= 1'b0; else if (bus_active && !berr_n && !aerr_pend) berr_pend <= 1'b1;   // not in an address error cycle: it is aborted (UM 6.3.10), a BERR to it is no bus error   // the done clears even if BERR is still low in that tick (a berr_pend left high would make the first push a false double fault); retry: dropped until the rerun starts
+      if (done_now || fsm_retry) berr_pend <= 1'b0; else if (fsm_berr_term && !aerr_pend) berr_pend <= 1'b1;   // armed only by a bus error termination (BERR sampled, or the repeated run of a late BERR); not in an address error cycle: it is aborted (UM 6.3.10), a BERR to it is no bus error
       if (done_now && aerr_pend) g0_cnt <= 4'd8;
-      else if (done_now && berr_pend && fc_r != 3'b111) g0_cnt <= 4'd10;
-      else if (cen && g0_cnt != 4'd0) g0_cnt <= g0_cnt - 4'd1;
+      // count of the entry, as measured on the reference core: 8 for a bus error, 6 after the repeated run of a late BERR, 4 for a
+      // spurious interrupt, plus one for each of the two BERR samples around the end of the cycle that is low (BERR held to
+      // the end of the cycle: 10, 8, 6); the count then stands still while BERR stays low (below)
+      else if (done_now && berr_pend) g0_cnt <= ((fc_r == 3'b111) ? 4'd4 : fsm_berr_late ? 4'd6 : 4'd8) + {3'd0, fsm_berr_s} + {3'd0, ~berr_n};
+      else if (cen2 && berr_n && g0_cnt != 4'd0) g0_cnt <= g0_cnt - 4'd1;   // one per clock, at cen2 and only with BERR negated: BERR held low after the cycle delays the entry clock by clock (measured on the reference core)
       if (dfault && g0_cnt == 4'd4 && cen) halt_int <= 1'b1;   // halted_n 16 ticks after the done, as measured on the reference core
     end
   end
@@ -215,9 +240,16 @@ module m68k_busctl_si (
     else begin
       if (req && wr && rmw_hold) rmw_wr <= 1'b1; else if (done_now) rmw_wr <= 1'b0;
       if (cen) rmw_ok <= rmw_hold & (c_i | c_t) & (ph == 2'd0) & ~started;   // true from the cen following the first ph0 waiting for RMW
-      if (phase_ev && !stall && !frozen) ph <= ph + 2'd1;
-      ph3_q  <= (phase_ev && !stall && !frozen) ? (ph == 2'd2) : (ph == 2'd3);   // flag from the next value
-      ph3_rf <= (phase_ev && !stall && !frozen) ? (ph == 2'd2) : (ph == 2'd3);   // copy for en_rf
+      // The phase does not look at the hold of HALT and of the arbitration: a word without a bus request keeps running, an
+      // i/t word waits in phase 0 through wait_free (frozen). Only BERR low with the bus idle (bfrz) stops the microcycle.
+      // (!bfrz || ph == 2'd3): from phase 3 the phase advances also then. en does not look at bfrz:
+      // the word in phase 3 ends at its cen2 in any case, and the
+      // phase must leave 3 with it; the next word then waits in phase 0, where req is gated by ~bfrz. With the phase held
+      // on 3, ph3_q stayed 1 and en fired at every cen2: the control store advanced with no microcycle and the program
+      // derailed. In phase 3 this advance is en itself.
+      if (phase_ev && !stall && (!bfrz || ph == 2'd3)) ph <= ph + 2'd1;
+      ph3_q  <= (phase_ev && !stall && (!bfrz || ph == 2'd3)) ? (ph == 2'd2) : (ph == 2'd3);   // flag from the next value
+      ph3_rf <= (phase_ev && !stall && (!bfrz || ph == 2'd3)) ? (ph == 2'd2) : (ph == 2'd3);   // copy for en_rf
       if (req) started <= 1'b1;
       if (en) started <= 1'b0;
       if (done_now && !discard && !(en && (c_f | c_t))) done_l <= 1'b1;
@@ -277,7 +309,7 @@ module m68k_busctl_si (
     // address error: sampled once, at S1 (s1_tick), still inside the word that issued the request: after its en, wr belongs to
     // another word. st_dbg = st[2:0]: S1 = 1. Bus error: sampled at every clock of the cycle with BERR low.
     // Direction from the request (~wr), not from the rw pin: with R/W falling at S2 the pin at S1 is still 1 also for writes
-    else if ((s1_tick && aerr_c) || (bus_active && !berr_n)) begin ssw_rw <= ~wr; ssw_fc <= fc_r; end   // SSW at S1 with aerr_c (aerr_q is only registered at S1)
+    else if ((s1_tick && aerr_c) || fsm_berr_term) begin ssw_rw <= ~wr; ssw_fc <= fc_r; end   // SSW at S1 with aerr_c (aerr_q is only registered at S1)
   end
   logic [7:0] wbyte; assign wbyte = dobh_sel ? dob[15:8] : dob[7:0];
   assign wdata_q = byte_acc ? {wbyte, wbyte} : dob;
@@ -286,7 +318,7 @@ module m68k_busctl_si (
     .req(req), .aerr(aerr_c), .we(wr), .rmw(tas_op & (acc_op | acc_uk)), /* RMW only on the read of the TAS operand (not vectors/fetch with IRD = TAS: ILLEGAL 4AFC, IRQ after TAS) */ .uds_req(uds_q), .lds_req(lds_q), .wdata(wdata_q),
     .dtack_n(dtack_n), .vpa_n(vpa_n), .berr_n(berr_n), .halt(~halt_n), .rerun_ok(rerun_ok), .data_in(data_in), .e_cnt(e_cnt),
     .as_n(as_n), .uds_n(uds_n), .lds_n(lds_n), .rw(rw), .vma_n(vma_n), .data_out(data_out), .data_oe(data_oe),
-    .bus_done(bus_done), .rmw_hold(rmw_hold), .rdata(rdata), .bus_active(bus_active), .rd_capture(rd_cap), .state_dbg(st_dbg), .at_s7(at_s7), .retry(fsm_retry), .rt_wait(fsm_rt_wait));
+    .bus_done(bus_done), .rmw_hold(rmw_hold), .rdata(rdata), .bus_active(bus_active), .rd_capture(rd_cap), .state_dbg(st_dbg), .at_s7(at_s7), .retry(fsm_retry), .rt_wait(fsm_rt_wait), .berr_term(fsm_berr_term), .berr_late(fsm_berr_late), .berr_s(fsm_berr_s));
   // byte read: at an even address the byte is on D15-8 (Motorola manual, data bus: UDS -> D15-D8); it moves to the internal low byte
   // (dbin[7:0] = data of the byte operand: ALU, registers). At an odd address (LDS) it is already on D7-0.
   // byte read: the addressed byte (D15-8 at an even address, D7-0 at an odd one) duplicated on both halves (dbinh/dbinl of MOVEP and low byte)

@@ -96,28 +96,28 @@
 `define HPOS_SYNCSHIFT    0
 `define HPOS_CONTENTSHIFT 1
 
-// ── Adattamenti Darius (unici delta vs Legionnaire/HeatedBarrel/Godzilla) ──
-//  1. AW parametrico: la linea Darius e` 1527 slot (vs 384) -> AW=12
-//     (2048 sample/banco). Default 10 = identico all'originale.
-//  2. Storage xBGR555 (15 bit) invece di RGB888: LOSSLESS (l'RGB888 a monte
-//     e` espansione 5->8 della palette xBGR555) e il buffer 4096x15 sta in
-//     MLAB (M10K del core al 100%). Espansione 5->8 in lettura.
+// ── Darius adaptations (the only deltas vs Legionnaire/HeatedBarrel/Godzilla) ──
+//  1. Parametric AW: the Darius line is 1527 slots (vs 384) -> AW=12
+//     (2048 samples/bank). Default 10 = identical to the original.
+//  2. xBGR555 storage (15 bits) instead of RGB888: LOSSLESS (the upstream RGB888
+//     is a 5->8 expansion of the xBGR555 palette) and the 4096x15 buffer fits in
+//     MLAB (core M10K at 100%). 5->8 expansion on read.
 module crt_adjust #(
     parameter VTOTAL   = 263,
     parameter HTOTAL   = 384,               // line length in pixels (for the HSync shreg)
     parameter HPOS_MODE = `HPOS_CONTENTSHIFT, // see HPOS_MODE block above
-    parameter integer AW = 10               // 2^AW samples totali (2 banchi da 2^(AW-1))
+    parameter integer AW = 10               // 2^AW samples in total (2 banks of 2^(AW-1))
 )
 (
     input              clk,
     input              pxl_cen,      // write clock enable (core pixel rate)
     input              pxl2_cen,     // read clock enable  (DAC pixel rate, slower)
 
-    input              active,       // ON/OFF: 0 = bypass puro (nativo), 1 = modulo
-                                     // attivo (H-Size / H-Pos / V-Shift funzionano
-                                     // anche se i loro valori sono 0).
+    input              active,       // ON/OFF: 0 = pure bypass (native), 1 = module
+                                     // active (H-Size / H-Pos / V-Shift work
+                                     // even if their values are 0).
 
-    input  signed [4:0] hsize,       // 0 = nessuna scala, !=0 = enlarge/shrink
+    input  signed [4:0] hsize,       // 0 = no scaling, !=0 = enlarge/shrink
     input  signed [10:0] hoffset,    // H-Position value from the OSD, in native screen pixels (06/11: 11 bit).
     input        [7:0] hbase,        // read period base of the glue's generator, in quarter-cycles of clk (06/11):
                                      //   read period = hbase + hsize (min 8). Used to keep the picture CENTRE fixed
@@ -126,8 +126,8 @@ module crt_adjust #(
                                      //   line buffer (>0 right, <0 left), sync native.
                                      // HPOS_SYNCSHIFT: delays HSync by N pixels, content
                                      //   stays native (>0 right, <0 left). See HPOS_MODE.
-    input  signed [5:0] voffset,     // V-Shift: sposta il VSync di N righe (signed).
-                                     // >0 = giu`, <0 = su. Verticale non desincronizza.
+    input  signed [5:0] voffset,     // V-Shift: moves the VSync by N lines (signed).
+                                     // >0 = down, <0 = up. Vertical does not desync.
 
     input        [7:0] r_in,
     input        [7:0] g_in,
@@ -151,18 +151,16 @@ module crt_adjust #(
     output wire        hs_ref_out
 );
 
-    // AW ora parametro di modulo (vedi header adattamenti Darius)
+    // AW is now a module parameter (see the Darius adaptations header)
 
     // ------------------------------------------------------------------
     //  Input pipeline @ pxl_cen (for latency matching in bypass mode)
     // ------------------------------------------------------------------
     reg [7:0] r_in_q, g_in_q, b_in_q;
     reg       hs_in_q, hb_in_q, vs_in_q, vb_in_q;
-    reg       hs_in_d;
     initial begin
         r_in_q = 0; g_in_q = 0; b_in_q = 0;
         hs_in_q = 0; hb_in_q = 1; vs_in_q = 0; vb_in_q = 0;
-        hs_in_d = 0;
     end
 
     always @(posedge clk) if (pxl_cen) begin
@@ -173,12 +171,7 @@ module crt_adjust #(
         hb_in_q  <= hb_in;
         vs_in_q  <= vs_in;
         vb_in_q  <= vb_in;
-        hs_in_d  <= hs_in;
     end
-
-    // Native HSync rise (used only for the shift register that produces the
-    // shifted reference below).
-    wire hs_rise_native = pxl_cen && (hs_in & ~hs_in_d);
 
     // ------------------------------------------------------------------
     //  H-Shift shift register (HPOS_SYNCSHIFT). Delays HSync by N pixels
@@ -191,8 +184,8 @@ module crt_adjust #(
     //  hoffset >0 = right (delay HSync), <0 = left (advance = HTOTAL-|N| tap).
     // ------------------------------------------------------------------
     wire [11:0] hshift_tap = hoffset[10]
-        ? (12'(HTOTAL) + {hoffset[10], hoffset})      // negativo -> HTOTAL - |N|
-        : {1'd0, hoffset};                            // positivo -> N
+        ? (12'(HTOTAL) + {hoffset[10], hoffset})      // negative -> HTOTAL - |N|
+        : {1'd0, hoffset};                            // positive -> N
     reg [HTOTAL-1:0] hsync_pix_shreg;
     initial hsync_pix_shreg = 0;
     always @(posedge clk) if (pxl_cen)
@@ -222,8 +215,8 @@ module crt_adjust #(
     //  read/write collisions: write current line into `bank`, read the
     //  previous line (`~bank`) which is already complete.
     // ------------------------------------------------------------------
-    // xBGR555 lossless, M10K (rework: BRAM abbondante post-audio-DDR3,
-    // ALM da liberare — era MLAB quando gli M10K erano al 100%)
+    // xBGR555 lossless, M10K (plenty of BRAM after the audio moved to DDR3,
+    // ALMs to free up — was MLAB when the M10Ks were at 100%)
     (* ramstyle = "no_rw_check, M10K" *) reg [14:0] mem [0:(1<<AW)-1];
     integer ii;
     initial for (ii = 0; ii < (1<<AW); ii = ii + 1) mem[ii] = 15'd0;
@@ -232,12 +225,11 @@ module crt_adjust #(
     //  WRITE side @ pxl_cen
     // ------------------------------------------------------------------
     reg [AW-1:0] wrp;
-    reg [AW-1:0] hmax;
     reg [AW-1:0] hb0, hb1;
     reg          lhb_l;
     reg          bank;
     initial begin
-        wrp = 0; hmax = 0;
+        wrp = 0;
         hb0 = 0; hb1 = 0;
         lhb_l = 0;
         bank = 0;
@@ -250,7 +242,6 @@ module crt_adjust #(
         mem[{bank, wrp[AW-2:0]}] <= {r_in[7:3], g_in[7:3], b_in[7:3]};
         if (hs_rise_in) begin
             wrp  <= {AW{1'b0}};
-            hmax <= wrp;
             bank <= ~bank;
         end else begin
             wrp <= wrp + 1'b1;
@@ -300,22 +291,22 @@ module crt_adjust #(
         rd_data = 0;
         pass_q = 0;
     end
-    // Espansione xBGR555 -> RGB888 (replica MSB, identica al compositor)
+    // xBGR555 -> RGB888 expansion (MSB replication, identical to the compositor)
     wire [7:0] rd_r8 = {rd_data[14:10], rd_data[14:12]};
     wire [7:0] rd_g8 = {rd_data[9:5],   rd_data[9:7]};
     wire [7:0] rd_b8 = {rd_data[4:0],   rd_data[4:2]};
 
-    // vb_active: VBlank verticale vero, allineato al READ side.
-    // Serve a spegnere pass_q durante le righe di VBlank -> VGA_DE torna basso
-    // nel VBlank -> l'OSD trova il confine verticale del frame e resta visibile.
-    // NON tocca hb0/hb1 (bordi orizzontali) -> nessun re-clamp del "gotcha".
+    // vb_active: true vertical VBlank, aligned to the READ side.
+    // Used to turn pass_q off during the VBlank lines -> VGA_DE goes back low
+    // in VBlank -> the OSD finds the vertical frame boundary and stays visible.
+    // Does NOT touch hb0/hb1 (horizontal edges) -> no re-clamp of the "gotcha".
     //
-    // FIX pixel tagliati in basso: il read side emette la riga PRECEDENTE
-    // (~bank), quindi e` in ritardo di 1 riga rispetto al write/vb_in nativo.
-    // Se vb_active seguisse vb_in al write rate, spegnerebbe pass_q mentre il
-    // read sta ancora emettendo l'ultima riga attiva -> ultima riga mangiata.
-    // Campiono vb_in una volta per riga (hs_rise) e lo ritardo di 1 riga cosi`
-    // vb_active si allinea a cio` che il read sta effettivamente emettendo.
+    // FIX for pixels cut off at the bottom: the read side emits the PREVIOUS line
+    // (~bank), so it lags 1 line behind the native write/vb_in.
+    // If vb_active followed vb_in at the write rate, it would turn pass_q off while the
+    // read is still emitting the last active line -> last line eaten.
+    // I sample vb_in once per line (hs_rise) and delay it by 1 line so that
+    // vb_active lines up with what the read is actually emitting.
     reg vb_line, vb_active;
     initial begin vb_line = 0; vb_active = 0; end
     always @(posedge clk) if (hs_rise_in) begin
@@ -323,22 +314,22 @@ module crt_adjust #(
         vb_active <= vb_line;
     end
 
-    // hoffset (signed) sposta la finestra attiva: >0 = contenuto a DESTRA, <0 a
-    // SINISTRA. rd_addr compensa per leggere il pixel sorgente giusto. hs_out NON
-    // e' toccato -> HSync intatto -> no desync, qualunque sia l'entita' del shift.
+    // hoffset (signed) moves the active window: >0 = content to the RIGHT, <0 to the
+    // LEFT. rd_addr compensates to read the right source pixel. hs_out is NOT
+    // touched -> HSync intact -> no desync, whatever the size of the shift.
     //
     // In HPOS_SYNCSHIFT the horizontal offset is applied to HSync out (see below),
     // NOT to the read window: the content stays anchored natively, so the read
     // offset is forced to 0 here and hb1/hb0 keep gating the native active area.
     // ------------------------------------------------------------------
-    //  H-Size compensato (06/11, CONTENTSHIFT). La lettura parte dalla salita di HSync e con H-Size va a p/hbase del
-    //  ritmo nativo (p = hbase + hsize, minimo 8, come il generatore del glue): l'immagine si allungava verso destra e
-    //  si accorciava verso sinistra. Lo spostamento della finestra (in unita' di lettura) tiene fermo il CENTRO
-    //  dell'immagine (hcen, misurato sul lato scrittura): centro in tempo = (hcen + off) * p / hbase = hcen + hoffset
+    //  Compensated H-Size (06/11, CONTENTSHIFT). The read starts at the HSync rise and with H-Size runs at p/hbase of the
+    //  native rate (p = hbase + hsize, minimum 8, like the glue's generator): the image stretched toward the right and
+    //  shrank toward the left. The window shift (in read units) keeps the CENTRE of the
+    //  image fixed (hcen, measured on the write side): centre in time = (hcen + off) * p / hbase = hcen + hoffset
     //      ->  off = (hcen + hoffset) * hbase / p - hcen
-    //  hoffset e' quindi in pixel nativi di schermo, qualunque sia H-Size; con H-Size 0 off = hoffset esatto.
-    //  1/p da tabella (65536/p arrotondato); valori fermi a ogni riga, calcolo registrato in 4 passi.
-    //  (Il segno di hoffset e' esteso a mano: con `? $signed(hoffset) : {..{1'b0}}` il ?: era senza segno.)
+    //  hoffset is therefore in native screen pixels, whatever H-Size is; with H-Size 0, off = hoffset exactly.
+    //  1/p from a table (65536/p rounded); values steady over each line, registered computation in 4 steps.
+    //  (The sign of hoffset is extended by hand: with `? $signed(hoffset) : {..{1'b0}}` the ?: was unsigned.)
     // ------------------------------------------------------------------
     function automatic [14:0] hrecip(input [5:0] pq);
         case (pq)
@@ -428,34 +419,34 @@ module crt_adjust #(
     end
 
     // ------------------------------------------------------------------
-    //  V-Shift INTERNO: ritarda il VSync di N righe (voffset signed; negativo =
-    //  VTOTAL - |N| righe). Sposta il VSync, non il contenuto: verticalmente
-    //  il CRT ha ampia tolleranza -> nessun desync. hs_rise_in = fine riga.
-    //  06/11, CRT Shrink interlacciato: il VSync conserva la sua POSIZIONE DENTRO
-    //  LA RIGA. Il campo che segue un VSync a meta' riga deve uscire mezza riga
-    //  piu' in basso; agganciato alla salita di HSync (com'era) i VSync dei due
-    //  campi cadevano nello stesso punto della riga e il campo dispari usciva una
-    //  riga intera sotto il pari invece di mezza (righe sorgente 2p e 2p-1 nella
-    //  stessa posizione: i "semiquadri invertiti").
-    //  - N = 0: il VSync passa com'e' (vs_in_q, come in bypass).
-    //  - N >= 1: il registro di riga dice IN QUALE riga cade il fronte ritardato
-    //    (q(m-N+1), una riga prima di quella in cui lo vedeva agganciato), la fase
-    //    dice DOVE: fronte d'ingresso a P clk dalla salita di HSync della riga k ->
-    //    fronte d'uscita a P clk dalla salita di HSync della riga k+N. Le fasi dei
-    //    fronti stanno in una coda di 4, nell'ordine dei fronti (dentro N <= VTOTAL-1
-    //    righe al massimo 2 campi x 2 fronti).
+    //  INTERNAL V-Shift: delays the VSync by N lines (voffset signed; negative =
+    //  VTOTAL - |N| lines). Moves the VSync, not the content: vertically
+    //  the CRT has wide tolerance -> no desync. hs_rise_in = end of line.
+    //  06/11, CRT Shrink interlaced: the VSync keeps its POSITION WITHIN
+    //  THE LINE. The field that follows a mid-line VSync must come out half a line
+    //  lower; locked to the HSync rise (as it was), the VSyncs of the two
+    //  fields fell at the same point of the line and the odd field came out a
+    //  whole line below the even one instead of half (source lines 2p and 2p-1 in the
+    //  same position: the "swapped half-frames").
+    //  - N = 0: the VSync passes through as is (vs_in_q, as in bypass).
+    //  - N >= 1: the line register tells IN WHICH line the delayed edge falls
+    //    (q(m-N+1), one line before the one in which the line-locked version saw it), the phase
+    //    tells WHERE: input edge at P clk from the HSync rise of line k ->
+    //    output edge at P clk from the HSync rise of line k+N. The phases of the
+    //    edges sit in a queue of 4, in edge order (within N <= VTOTAL-1
+    //    lines at most 2 fields x 2 edges).
     // ------------------------------------------------------------------
     wire signed [8:0] vshift_tap = voffset[5]
-        ? (9'(VTOTAL) + {{3{voffset[5]}}, voffset})   // negativo -> VTOTAL - |N|
-        : {3'd0, voffset};                            // positivo -> N
-    wire [8:0] vtap    = vshift_tap;                  // stessi bit, letti senza segno (fino a VTOTAL-1)
+        ? (9'(VTOTAL) + {{3{voffset[5]}}, voffset})   // negative -> VTOTAL - |N|
+        : {3'd0, voffset};                            // positive -> N
+    wire [8:0] vtap    = vshift_tap;                  // same bits, read as unsigned (up to VTOTAL-1)
     wire [8:0] vtap_m2 = (vtap >= 9'd2) ? (vtap - 9'd2) : 9'd0;
     reg [VTOTAL-1:0] vsync_line_shreg;
     initial vsync_line_shreg = 0;
     always @(posedge clk) if (hs_rise_in)
         vsync_line_shreg <= {vsync_line_shreg[VTOTAL-2:0], vs_in};
 
-    // fase del fronte d'ingresso: clk dalla salita di HSync
+    // phase of the input edge: clk since the HSync rise
     reg [12:0] vph_cnt;  initial vph_cnt = 0;
     reg        vs_in_p;  initial vs_in_p = 0;
     always @(posedge clk) begin
@@ -465,20 +456,20 @@ module crt_adjust #(
     end
     wire vs_edge_in = pxl_cen && (vs_in != vs_in_p);
 
-    // livello agganciato alla riga, una riga prima del vecchio agganciato: q(m-N+1)
+    // level locked to the line, one line before the old line-locked one: q(m-N+1)
     wire vs_line_n1 = (vtap == 9'd1) ? vs_in : vsync_line_shreg[vtap_m2];
 
     reg [12:0] vph_q [0:3];
     integer    vph_i;
     initial for (vph_i = 0; vph_i < 4; vph_i = vph_i + 1) vph_q[vph_i] = 13'd0;
     reg  [1:0] vph_wp, vph_rp;   initial begin vph_wp = 2'd0; vph_rp = 2'd0; end
-    reg  [2:0] vph_n;            initial vph_n = 3'd0;      // fasi in coda
-    reg [12:0] vph_cd;           initial vph_cd = 13'd0;    // conto alla rovescia verso il fronte d'uscita
+    reg  [2:0] vph_n;            initial vph_n = 3'd0;      // phases in the queue
+    reg [12:0] vph_cd;           initial vph_cd = 13'd0;    // countdown to the output edge
     reg        vph_run, vph_lvl; initial begin vph_run = 1'b0; vph_lvl = 1'b0; end
     reg        vs_line_p;        initial vs_line_p = 1'b0;
     reg        vs_t, vs_t_q;     initial begin vs_t = 1'b0; vs_t_q = 1'b0; end
     reg  [8:0] vtap_q;           initial vtap_q = 9'd0;
-    reg        vresync;          initial vresync = 1'b1;   // riaggancio del livello alla riga (accensione, V-Shift cambiato)
+    reg        vresync;          initial vresync = 1'b1;   // re-lock of the level to the line (power-up, V-Shift changed)
     wire vpush = vs_edge_in;
     wire vpop  = hs_rise_in && ~vresync && (vs_line_n1 != vs_line_p);
     always @(posedge clk) begin
@@ -497,7 +488,7 @@ module crt_adjust #(
                 if (vresync) begin vs_t <= vs_line_n1; vresync <= 1'b0; end
             end
             if (vpop) begin
-                // il fronte d'uscita cade P clk dopo la salita di HSync, come quello d'ingresso (P = 0: su questo clk)
+                // the output edge falls P clk after the HSync rise, like the input one (P = 0: on this clk)
                 if (vph_n == 3'd0 || vph_q[vph_rp] == 13'd0) begin
                     vs_t    <= vs_line_n1;
                     vph_run <= 1'b0;
@@ -513,7 +504,7 @@ module crt_adjust #(
         end
         if (pxl_cen) vs_t_q <= vs_t;
     end
-    // VSync del modulo: com'e' con V-Shift 0, ritardato alla fase giusta altrimenti (registrato al pxl_cen come hs_in_q)
+    // VSync of the module: as is with V-Shift 0, delayed to the right phase otherwise (registered at pxl_cen like hs_in_q)
     wire vs_shifted = (vtap == 9'd0) ? vs_in_q : vs_t_q;
 
     // HSync emitted by the module: shifted only in HPOS_SYNCSHIFT, else native.
@@ -528,9 +519,9 @@ module crt_adjust #(
     //  (16+hsize) clk cycles" property and re-introducing shimmering.
     //  In bypass mode, registers run at pxl_cen for full passthrough.
     // ------------------------------------------------------------------
-    // Bypass controllato dall'ON/OFF: OFF -> passthrough nativo puro.
-    // ON -> modulo sempre attivo (anche con hsize=0/hoffset=0), cosi` H-Position
-    // e V-Shift funzionano anche senza scala.
+    // Bypass controlled by ON/OFF: OFF -> pure native passthrough.
+    // ON -> module always active (even with hsize=0/hoffset=0), so H-Position
+    // and V-Shift work even without scaling.
     wire bypass = ~active;
 
     initial begin
@@ -562,7 +553,7 @@ module crt_adjust #(
                 end
                 hb_out <= ~pass_q;
                 hs_out <= hs_pos_out;   // HPOS_SYNCSHIFT -> shifted HSync, else native
-                vs_out <= vs_shifted;   // V-Shift interno (VSync shiftato)
+                vs_out <= vs_shifted;   // internal V-Shift (shifted VSync)
                 vb_out <= vb_in_q;
             end
         end

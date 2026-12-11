@@ -19,10 +19,10 @@
 
 */
 
-// darius_panel_renderer — Tile renderer parametrico single-panel.
-// Istanziato 3 volte in parallelo (L/C/R) per comporre lo schermo virtuale
-// a 864 pixel tipico di Darius. Ogni instance renderizza H_PIXELS (288)
-// pixel a partire da X_OFFSET. VRAM e palette replicate per instance
+// darius_panel_renderer — Parametric single-panel tile renderer.
+// Instantiated 3 times in parallel (L/C/R) to compose the 864-pixel virtual
+// screen typical of Darius. Each instance renders H_PIXELS (288)
+// pixels starting from X_OFFSET. VRAM and palette replicated per instance
 // (CPU writes fan out from parent).
 //
 // Double-width PC080SN layout:
@@ -34,21 +34,21 @@ module darius_panel_renderer
 #(
 	parameter [9:0] X_OFFSET = 10'd0,
 	parameter [9:0] H_PIXELS = 10'd288,
-	parameter       SS_IDX   = -1      // savestate: indice slave palette (pattern F2)
+	parameter       SS_IDX   = -1      // savestate: palette slave index (pattern F2)
 )
 (
 	input  wire        clk,
 	input  wire        reset,
 
-	// Savestate (pattern F2: ssbus dentro al chip) — palette locale
+	// Savestate (pattern F2: ssbus inside the chip) — local palette
 	ssbus_if.slave     ssbus,
-	// Savestate: load registri scroll/ctrl al restore (da auto_save_adaptor nel top)
+	// Savestate: load scroll/ctrl registers on restore (from auto_save_adaptor in the top)
 	input  wire        ss_regs_ld,
 	input  wire [15:0] ss_xs0, ss_xs1, ss_ys0, ss_ys1, ss_c0, ss_c1,
 	input  wire  [9:0] render_x,
 	input  wire  [8:0] render_y,
-	input  wire  [8:0] render_y_next,   // riga sorgente della riga di display dopo (CRT Shrink); spento = render_y+1
-	input  wire  [8:0] render_y_first,  // prima riga del quadro dopo (CRT Shrink interlacciato); altrimenti 0
+	input  wire  [8:0] render_y_next,   // source line of the next display line (CRT Shrink); off = render_y+1
+	input  wire  [8:0] render_y_first,  // first line of the next frame (interlaced CRT Shrink); otherwise 0
 
 	// CPU bus sniff (scroll/ctrl registers only)
 	input  wire [23:0] cpu_bus_addr,
@@ -69,7 +69,7 @@ module darius_panel_renderer
 	input  wire [15:0] vram_rd_data,
 	input  wire        vram_rd_valid,
 
-	// Tile ROM (porta propria di sdrc_darius)
+	// Tile ROM (dedicated port of sdrc_darius)
 	input  wire [31:0] tilerom_data,
 	input  wire        tilerom_valid,
 	output reg  [23:0] tilerom_addr,
@@ -84,10 +84,6 @@ module darius_panel_renderer
 	output wire [23:0] tile_rgb,
 	output wire  [1:0] tile_prio,
 	output wire        tile_opaque,
-
-	// OSD adjustable offsets per layer
-	input  wire signed [9:0] l0_xoff, l0_yoff,
-	input  wire signed [9:0] l1_xoff, l1_yoff,
 
 	// Debug: coordinate mapping probe (reuses existing outputs)
 	output reg  [15:0] dbg_tile_code,
@@ -127,7 +123,7 @@ always @(posedge clk) begin
 		yscroll[0] <= 0; yscroll[1] <= 0;
 		ctrl[0]    <= 0; ctrl[1]    <= 0;
 	end else if (ss_regs_ld) begin
-		// restore savestate: ricarica i registri (CPU ferme)
+		// savestate restore: reload the registers (CPUs halted)
 		xscroll[0] <= ss_xs0; xscroll[1] <= ss_xs1;
 		yscroll[0] <= ss_ys0; yscroll[1] <= ss_ys1;
 		ctrl[0]    <= ss_c0;  ctrl[1]    <= ss_c1;
@@ -156,11 +152,11 @@ wire  [1:0] pal_cpu_be = ~cpu_bus_dsn;
 (* ramstyle = "M10K,no_rw_check", ram_init_file = "rtl/darius/pal_init_hi.mif" *) reg [7:0] pal_ram_hi [0:2047];
 (* ramstyle = "M10K,no_rw_check", ram_init_file = "rtl/darius/pal_init_lo.mif" *) reg [7:0] pal_ram_lo [0:2047];
 reg [15:0] pal_data;
-wire [10:0] pal_lookup_addr;   // 48 MHz: combinatorio (assegnato sotto), il registro di pal_data resta
+wire [10:0] pal_lookup_addr;   // 48 MHz: combinational (assigned below), the pal_data register stays
 
-// Savestate: adaptor sulla gamba SUB (durante SS le CPU sono ferme, la gamba
-// è libera); gather-read sull'indirizzo muxato della porta di scrittura
-// (stessa porta fisica), lookup renderer sull'altra porta. 2 porte = M10K TDP.
+// Savestate: adaptor on the SUB leg (during SS the CPUs are halted, the leg
+// is free); gather-read on the muxed address of the write port
+// (same physical port), renderer lookup on the other port. 2 ports = M10K TDP.
 wire        sspl_we_lo, sspl_we_hi;
 wire [10:0] sspl_addr;
 wire [15:0] sspl_wdata;
@@ -200,7 +196,6 @@ wire [9:0] local_x = render_x - X_OFFSET;
 wire in_my_panel = (render_x >= X_OFFSET) && (render_x < (X_OFFSET + H_PIXELS));
 wire in_active_area = in_my_panel && (render_y < V_ACTIVE);
 
-reg  in_active_area_r;
 reg  [8:0] prev_render_y;
 wire start_of_line = in_active_area && (render_y != prev_render_y);
 
@@ -213,10 +208,10 @@ wire start_of_line = in_active_area && (render_y != prev_render_y);
 reg        display_buf_sel;
 reg        display_line_valid;
 reg [13:0] display_word;
-wire [8:0] display_rd_addr;    // 48 MHz: combinatorio, letto dal line buffer nel registro linebufX_q
+wire [8:0] display_rd_addr;    // 48 MHz: combinational, read from the line buffer into the linebufX_q register
 // Prefetch next pixel; last pixel wraps to itself (already displayed)
 wire [8:0] display_lookup_x = (local_x[8:0] < LAST_PIXEL[8:0]) ? (local_x[8:0] + 9'd1) : LAST_PIXEL[8:0];
-// 02/11, 48 MHz: l'indirizzo non e' piu' registrato (era il registro per il timing a 96). Stesso gate di prima.
+// 02/11, 48 MHz: the address is no longer registered (it was the register for the timing at 96). Same gate as before.
 assign display_rd_addr = in_active_area ? display_lookup_x : 9'd0;
 
 always @(posedge clk) begin
@@ -224,15 +219,15 @@ always @(posedge clk) begin
 	linebuf1_q <= linebuf1[display_rd_addr];
 end
 
-// (mux display_word: piu' sotto, dopo le dichiarazioni di prep_*)
+// (display_word mux: further below, after the prep_* declarations)
 
 // Prep state machine
 reg        prep_buf_sel;
 reg        prep_busy;
 reg        prep_line_ready;
 reg  [8:0] prep_line_y;
-// 02/11, 48 MHz: nel clock di inizio riga lo scambio dei buffer (start_of_line) non e' ancora registrato, ma il
-// primo pixel del pannello passa gia' dal mux: si usano i valori che lo scambio carica.
+// 02/11, 48 MHz: in the start-of-line clock the buffer swap (start_of_line) is not registered yet, but the
+// first pixel of the panel already goes through the mux: the values that the swap loads are used.
 wire swap_now       = start_of_line && prep_line_ready && (prep_line_y == render_y);
 wire disp_valid_eff = start_of_line ? swap_now : display_line_valid;
 wire disp_sel_eff   = swap_now ? prep_buf_sel : display_buf_sel;
@@ -253,11 +248,11 @@ reg        prep_linebuf_we;
 reg  [8:0] prep_linebuf_addr;
 reg [13:0] prep_linebuf_data;
 reg        prep_layer;  // 0=Layer0 (background), 1=Layer1 (foreground)
-// riga da preparare per la riga di display dopo: render_y_next (CRT Shrink), a 0 dopo l'ultima (224).
-// Con shrink spento render_y_next = render_y+1: identico a ((render_y >= V_ACTIVE-1) ? 0 : render_y+1) di prima
-// per ogni render_y < V_ACTIVE, l'unico caso in cui si prepara (start_of_line); sul ramo dello scambio
-// prep_line_y == render_y, quindi anche il prep_next_line_y di prima era questo valore.
-wire [8:0] prep_next_line_y = (render_y_next >= V_ACTIVE) ? render_y_first : render_y_next;   // 0 senza interlacciato
+// line to prepare for the next display line: render_y_next (CRT Shrink), set to 0 after the last one (224).
+// With shrink off render_y_next = render_y+1: identical to the previous ((render_y >= V_ACTIVE-1) ? 0 : render_y+1)
+// for every render_y < V_ACTIVE, the only case in which a line is prepared (start_of_line); on the swap branch
+// prep_line_y == render_y, so the previous prep_next_line_y was this value too.
+wire [8:0] prep_next_line_y = (render_y_next >= V_ACTIVE) ? render_y_first : render_y_next;   // 0 without interlace
 
 // Latched scroll + ctrl per layer — captured at start of each line prep (like HBlank latch in real PC080SN)
 reg  [9:0] prep_xscroll_lat  [0:1];
@@ -282,33 +277,32 @@ function automatic [3:0] get_pixel;
 	end
 endfunction
 
-// Catena di preparazione della riga (03/11, 48 MHz): tre stadi che lavorano insieme sui tile in fila.
-//   V: legge dalla VRAM attributo e codice del tile (attraverso l'arbitro dei tre pannelli);
-//   Q: un posto fra V e R, cosi' V legge il tile dopo mentre R aspetta la ROM;
-//   R: chiede alla ROM grafica la riga del tile e ne tiene il dato;
-//   D: scrive i pixel del tile nel line buffer, uno per clock (come P_WRITE_PIX della catena di prima).
-// Stessi tile nello stesso ordine (layer 0 poi layer 1, da out_x 0 a LAST_PIXEL), stessi indirizzi, stessi pixel: cambia
-// solo che V e R lavorano sui tile dopo mentre D disegna, e il costo di un tile e' il maggiore fra l'attesa della ROM, le
-// due letture VRAM e il disegno invece della somma. Con la catena in fila la scena delle navi wireframe (attract) non
-// finiva le righe del pannello centrale, a 48 e gia' a 96 MHz. Ogni stadio passa il tile al successivo quando e' libero;
-// a inizio riga tutti ripartono e una lettura VRAM o ROM ancora in volo si aspetta e se ne scarta la risposta.
+// Line preparation chain (03/11, 48 MHz): three stages working together on the tiles in sequence.
+//   V: reads the tile attribute and code from VRAM (through the arbiter of the three panels);
+//   Q: a slot between V and R, so V reads the next tile while R waits for the ROM;
+//   R: requests the tile row from the graphics ROM and holds its data;
+//   D: writes the tile pixels into the line buffer, one per clock (like P_WRITE_PIX of the previous chain).
+// Same tiles in the same order (layer 0 then layer 1, from out_x 0 to LAST_PIXEL), same addresses, same pixels: the only
+// change is that V and R work on the next tiles while D draws, and the cost of a tile is the largest of the ROM wait, the
+// two VRAM reads and the drawing instead of their sum. With the serial chain the wireframe ships scene (attract) did not
+// finish the lines of the center panel, at 48 and already at 96 MHz. Each stage hands the tile to the next one when that is free;
+// at start of line all of them restart, and a VRAM or ROM read still in flight is waited for and its response discarded.
 localparam [2:0] V_ATTR = 3'd0, V_WATTR = 3'd1, V_CODE = 3'd2, V_WCODE = 3'd3, V_DONE = 3'd4, V_END = 3'd5;
 reg  [2:0] v_state;
-reg  [9:0] v_out_x;       // primo pixel d'uscita del tile
+reg  [9:0] v_out_x;       // first output pixel of the tile
 reg        v_layer;
-reg  [2:0] v_pix;         // primo pixel dentro il tile (scroll fine)
+reg  [2:0] v_pix;         // first pixel inside the tile (fine scroll)
 reg  [2:0] v_fine_y;
 reg [12:0] v_index;
 reg [15:0] v_attr;
 reg [13:0] v_code;
-reg        v_pend;        // lettura VRAM in volo
-reg        v_drop;        // la risposta in volo e' di una riga abbandonata: si scarta
+reg        v_pend;        // VRAM read in flight
 wire [9:0]  v_src_x      = v_out_x + X_OFFSET - prep_xscroll_lat[v_layer] + layer_xoff;
 wire [8:0]  v_src_y      = prep_line_y - prep_yscroll_lat[v_layer] + layer_yoff[8:0];
 wire [12:0] v_tile_index = {v_src_y[8:3], v_src_x[9:3]};
-wire [10:0] v_next_x     = {1'b0, v_out_x} + 11'd8 - {8'd0, v_pix};   // primo pixel d'uscita del tile dopo
+wire [10:0] v_next_x     = {1'b0, v_out_x} + 11'd8 - {8'd0, v_pix};   // first output pixel of the next tile
 
-// Q: un tile letto da V in attesa di R (V lavora sul tile dopo mentre R aspetta la ROM)
+// Q: a tile read by V waiting for R (V works on the next tile while R waits for the ROM)
 reg        q_full;
 reg  [9:0] q_out_x;
 reg        q_layer;
@@ -325,13 +319,13 @@ reg  [2:0] r_pix;
 reg  [6:0] r_pal;
 reg        r_hflip;
 reg [31:0] r_row;
-reg        r_pend;        // lettura ROM in volo
+reg        r_pend;        // ROM read in flight
 reg        r_drop;
 
-// D disegna un tile con prep_out_x, prep_pix_idx, prep_tile_row, prep_hflip, prep_pal_bank, prep_layer
+// D draws a tile with prep_out_x, prep_pix_idx, prep_tile_row, prep_hflip, prep_pal_bank, prep_layer
 reg        d_active;
-wire       d_last_pix = d_active && (prep_out_x == LAST_PIXEL || prep_pix_idx == 3'd7);   // ultimo pixel del tile
-wire       d_line_end = d_active && (prep_out_x == LAST_PIXEL) && prep_layer;             // ultimo pixel della riga
+wire       d_last_pix = d_active && (prep_out_x == LAST_PIXEL || prep_pix_idx == 3'd7);   // last pixel of the tile
+wire       d_line_end = d_active && (prep_out_x == LAST_PIXEL) && prep_layer;             // last pixel of the line
 wire       d_take     = (!d_active || d_last_pix) && !d_line_end && (r_state == R_FULL);
 
 always @(posedge clk) begin
@@ -340,7 +334,6 @@ always @(posedge clk) begin
 
 	if (reset) begin
 		vram_rd_req       <= 0;
-		in_active_area_r  <= 0;
 		prev_render_y     <= 9'h1FF;
 		display_buf_sel   <= 0;
 		display_line_valid <= 0;
@@ -349,7 +342,7 @@ always @(posedge clk) begin
 		prep_line_ready   <= 0;
 		prep_line_y       <= 0;
 		prep_out_x        <= 0;
-		v_state <= V_ATTR; v_out_x <= 10'd0; v_layer <= 1'b0; v_pend <= 1'b0; v_drop <= 1'b0;
+		v_state <= V_ATTR; v_out_x <= 10'd0; v_layer <= 1'b0; v_pend <= 1'b0;
 		q_full <= 1'b0; r_state <= R_EMPTY; r_pend <= 1'b0; r_drop <= 1'b0; d_active <= 1'b0;
 		tilerom_req       <= 0;
 		tilerom_addr      <= 0;
@@ -362,7 +355,6 @@ always @(posedge clk) begin
 		prep_yscroll_lat[0]  <= 0; prep_yscroll_lat[1]  <= 0;
 		prep_ctrl_bit0_lat[0] <= 0; prep_ctrl_bit0_lat[1] <= 0;
 	end else begin
-		in_active_area_r <= in_active_area;
 		if (start_of_line) prev_render_y <= render_y;
 
 		// Start of visible line: swap buffers if prep matches display
@@ -390,41 +382,40 @@ always @(posedge clk) begin
 			end
 		end
 
-		// Catena di preparazione: risposte in volo, inizio riga, poi i tre stadi
-		if (vram_rd_valid) begin v_pend <= 1'b0; v_drop <= 1'b0; end
+		// Preparation chain: responses in flight, start of line, then the three stages
+		if (vram_rd_valid) v_pend <= 1'b0;
 		if (tilerom_valid) begin r_pend <= 1'b0; r_drop <= 1'b0; end
 		if (start_of_line) begin
 			v_state  <= V_ATTR; v_out_x <= 10'd0; v_layer <= 1'b0;
-			if (v_pend && !vram_rd_valid) v_drop <= 1'b1;
 			q_full   <= 1'b0;
 			r_state  <= R_EMPTY;
 			if (r_pend && !tilerom_valid) r_drop <= 1'b1;
 			tilerom_req <= 1'b0;
 			d_active <= 1'b0;
 		end else if (prep_busy) begin
-			// ---- V: attributo e codice dalla VRAM
+			// ---- V: attribute and code from VRAM
 			case (v_state)
 				V_ATTR: if (!v_pend) begin
 					v_pix        <= v_src_x[2:0];
 					v_fine_y     <= v_src_y[2:0];
 					v_index      <= v_tile_index;
-					vram_rd_addr <= {(v_layer ? 2'b10 : 2'b00), v_tile_index};   // attributo: L0 00, L1 10
+					vram_rd_addr <= {(v_layer ? 2'b10 : 2'b00), v_tile_index};   // attribute: L0 00, L1 10
 					vram_rd_req  <= 1'b1;
 					v_pend       <= 1'b1;
 					v_state      <= V_WATTR;
 				end
 				V_WATTR: if (vram_rd_valid) begin v_attr <= vram_rd_data; v_state <= V_CODE; end
 				V_CODE: begin
-					vram_rd_addr <= {(v_layer ? 2'b11 : 2'b01), v_index};        // codice: L0 01, L1 11
+					vram_rd_addr <= {(v_layer ? 2'b11 : 2'b01), v_index};        // code: L0 01, L1 11
 					vram_rd_req  <= 1'b1;
 					v_pend       <= 1'b1;
 					v_state      <= V_WCODE;
 				end
 				V_WCODE: if (vram_rd_valid) begin v_code <= vram_rd_data[13:0]; v_state <= V_DONE; end
-				default: ;   // V_DONE: aspetta che R prenda il tile; V_END: riga finita
+				default: ;   // V_DONE: wait for R to take the tile; V_END: line finished
 			endcase
 
-			// ---- Q -> R: R vuoto e nessuna lettura ROM in volo
+			// ---- Q -> R: R empty and no ROM read in flight
 			if (q_full && r_state == R_EMPTY && !r_pend) begin
 				r_out_x <= q_out_x;
 				r_layer <= q_layer;
@@ -443,7 +434,7 @@ always @(posedge clk) begin
 				q_full <= 1'b0;
 			end
 
-			// ---- V -> Q: Q vuoto, o si svuota in questo clock
+			// ---- V -> Q: Q empty, or emptied in this clock
 			if (v_state == V_DONE && (!q_full || (r_state == R_EMPTY && !r_pend))) begin
 				q_out_x  <= v_out_x;
 				q_layer  <= v_layer;
@@ -452,7 +443,7 @@ always @(posedge clk) begin
 				q_attr   <= v_attr;
 				q_code   <= v_code;
 				q_full   <= 1'b1;
-				// V passa al tile dopo: fine del layer 0 -> layer 1 da out_x 0; fine del layer 1 -> riga finita per V
+				// V moves to the next tile: end of layer 0 -> layer 1 from out_x 0; end of layer 1 -> line finished for V
 				if (v_next_x > {1'b0, LAST_PIXEL}) begin
 					if (!v_layer) begin v_layer <= 1'b1; v_out_x <= 10'd0; v_state <= V_ATTR; end
 					else v_state <= V_END;
@@ -462,14 +453,14 @@ always @(posedge clk) begin
 				end
 			end
 
-			// ---- R: dato della ROM (la richiesta torna bassa: la porta parte sul fronte di salita)
+			// ---- R: ROM data (the request goes back low: the port starts on the rising edge)
 			if (r_state == R_REQ && tilerom_valid && !r_drop) begin
 				r_row       <= tilerom_data;
 				tilerom_req <= 1'b0;
 				r_state     <= R_FULL;
 			end
 
-			// ---- D: un pixel per clock (Layer 0: sempre; Layer 1: solo i pixel opachi, come prima)
+			// ---- D: one pixel per clock (Layer 0: always; Layer 1: only the opaque pixels, as before)
 			if (d_active) begin
 				if (prep_layer == 1'b0 || get_pixel(prep_tile_row, prep_hflip, prep_pix_idx) != 4'd0) begin
 					prep_linebuf_we <= 1'b1;
@@ -482,7 +473,7 @@ always @(posedge clk) begin
 				end
 				if (prep_out_x == LAST_PIXEL) begin
 					d_active <= 1'b0;
-					if (prep_layer) begin            // fine del layer 1: riga completa
+					if (prep_layer) begin            // end of layer 1: line complete
 						prep_layer      <= 1'b0;
 						prep_busy       <= 1'b0;
 						prep_line_ready <= 1'b1;
@@ -494,7 +485,7 @@ always @(posedge clk) begin
 				end
 			end
 
-			// ---- R -> D: D libero o all'ultimo pixel del tile (nessun clock vuoto fra due tile)
+			// ---- R -> D: D free or at the last pixel of the tile (no empty clock between two tiles)
 			if (d_take) begin
 				prep_tile_row <= r_row;
 				prep_hflip    <= r_hflip;
@@ -525,7 +516,7 @@ wire [6:0] disp_pal   = display_word[10:4];
 wire       disp_opaque = display_word[11];
 wire [1:0] disp_prio   = display_word[13:12];
 
-// 02/11, 48 MHz: indirizzo della palette combinatorio (era registrato per il timing a 96)
+// 02/11, 48 MHz: combinational palette address (it was registered for the timing at 96)
 assign pal_lookup_addr = {disp_pal, disp_pixel};
 
 // Delay opaque/prio by 2 clocks to align with pal_data:
@@ -533,13 +524,11 @@ assign pal_lookup_addr = {disp_pal, disp_pixel};
 //   Cycle N+1: pal_lookup_addr registered
 //   Cycle N+2: pal_data registered (BRAM read)
 // So opaque/prio need 2 stages to match.
-reg        disp_opaque_d, disp_opaque_dd;
-reg  [1:0] disp_prio_d,   disp_prio_dd;
+reg        disp_opaque_d;
+reg  [1:0] disp_prio_d;
 always @(posedge clk) begin
 	disp_opaque_d  <= disp_opaque;
 	disp_prio_d    <= disp_prio;
-	disp_opaque_dd <= disp_opaque_d;
-	disp_prio_dd   <= disp_prio_d;
 end
 
 // xBGR555 -> RGB888
@@ -548,7 +537,7 @@ wire [7:0] out_g = {pal_data[9:5],  pal_data[9:7]};
 wire [7:0] out_b = {pal_data[14:10], pal_data[14:12]};
 
 assign tile_rgb    = {out_r, out_g, out_b};
-assign tile_opaque = disp_opaque_d;    // 48 MHz: un registro dopo display_word, come pal_data
+assign tile_opaque = disp_opaque_d;    // 48 MHz: one register after display_word, like pal_data
 assign tile_prio   = disp_prio_d;
 
 // Debug: coordinate mapping probe
@@ -558,7 +547,7 @@ assign tile_prio   = disp_prio_d;
 //   dbg_tile_code   = {6'b0, src_x[9:0]}  at out_x=0
 //   dbg_tile_attr   = {3'b0, tile_index[12:0]} at out_x=0
 //   dbg_tile_romdata = {src_y[8:0], prep_line_y[8:0], code_at_0[13:0]}
-// (03/11) la sonda leggeva gli stati della catena di prima; le uscite non sono collegate nel top: a zero
+// (03/11) the probe read the states of the previous chain; the outputs are not connected in the top: tied to zero
 always @(posedge clk) begin
 	dbg_tile_code    <= 16'd0;
 	dbg_tile_attr    <= 16'd0;

@@ -19,15 +19,13 @@
 
 */
 
-// darius_dual68k_top — Top-level del core Darius.
-// Istanzia entrambe le CPU 68000 (main + sub), memory maps, shared/sprite/
+// darius_dual68k_top — Top-level of the Darius core.
+// Instantiates both 68000 CPUs (main + sub), memory maps, shared/sprite/
 // FG/palette RAM, sprite renderer, FG renderer, 3 panel renderer (L/C/R),
 // vram arbiter, sdram bridge, audio Z80 subsystem, triple screen composer.
 
 module darius_dual68k_top
 #(
-	parameter [1:0] MAIN_CORE_IMPL    = 2'd1,
-	parameter [1:0] SUB_CORE_IMPL     = 2'd1,
 	parameter       HOLD_SUB_IN_RESET = 1'b0,
 	parameter       ENABLE_C00050_NOP = 1'b1,
 	parameter       ENABLE_WATCHDOG   = 1'b1,
@@ -79,11 +77,11 @@ module darius_dual68k_top
 	input  wire [15:0] sub_rom_rdata,
 	input  wire        sub_rom_ready,
 	input  wire [9:0]  render_x,
-	input  wire [8:0]  render_y,        // riga sorgente mostrata (compressa con CRT Shrink): ai renderer
-	input  wire [8:0]  render_y_next,   // riga sorgente da preparare per la riga dopo: ai renderer
-	input  wire [8:0]  render_y_first,  // prima riga del quadro dopo (CRT Shrink interlacciato; altrimenti 0): ai renderer
-	input  wire [1:0]  spr_snap,        // CRT Shrink: Y degli sprite alla griglia della finestra (status[29:28]; 0 niente)
-	input  wire [8:0]  render_y_nat,    // riga NATURALE: IRQ4 e savestate, mai compressa
+	input  wire [8:0]  render_y,        // source line shown (compressed with CRT Shrink): to the renderers
+	input  wire [8:0]  render_y_next,   // source line to prepare for the next line: to the renderers
+	input  wire [8:0]  render_y_first,  // first line of the next frame (interlaced CRT Shrink; otherwise 0): to the renderers
+	input  wire [1:0]  spr_snap,        // CRT Shrink: sprite Y to the window grid (status[29:28]; 0 none)
+	input  wire [8:0]  render_y_nat,    // NATURAL line: IRQ4 and savestate, never compressed
 	input  wire [31:0] tilerom_data,
 	input  wire        tilerom_valid,
 	output wire [23:0] main_rom_addr,
@@ -94,8 +92,8 @@ module darius_dual68k_top
 	output wire        tilerom_req,
 	output wire        tilerom_is_sprite,
 	output wire        tilerom_is_text,
-	// GFX ROM, una porta per cliente verso sdrc_darius:
-	// 0 = pannello sinistro, 1 = centrale, 2 = destro, 3 = sprite. req a livello, valid impulso col dato.
+	// GFX ROM, one port per client towards sdrc_darius:
+	// 0 = left panel, 1 = center, 2 = right, 3 = sprite. Level req, valid pulse with the data.
 	output wire  [3:0] gfx_req,
 	output wire [95:0] gfx_addr,
 	input  wire [127:0] gfx_data,
@@ -119,19 +117,17 @@ module darius_dual68k_top
 	output wire [23:0] sprite_rgb,
 	output wire  [1:0] sprite_prio,
 	output wire        sprite_opaque,
-	// Follow-cam: tracking navicella
+	// Follow-cam: ship tracking
 	output wire  [9:0] ship_x,
 	output wire        ship_commit,
 	// OSD layer offsets
-	input  wire signed [9:0] l0_xoff, l0_yoff,
-	input  wire signed [9:0] l1_xoff, l1_yoff,
 	input  wire signed [9:0] spr_xoff, spr_yoff,
 	input  wire signed [9:0] fg_xoff, fg_yoff,
 	// Text ROM download for FG BRAM
 	input  wire        fg_dl_wr,
 	input  wire [13:0] fg_dl_addr,
 	input  wire [15:0] fg_dl_data,
-	// Audio ROM DDR3 (passthrough verso darius_audio_z80)
+	// Audio ROM DDR3 (passthrough to darius_audio_z80)
 	output wire        audio_ioctl_wait,
 	input  wire        DDRAM_BUSY,
 	output wire  [7:0] DDRAM_BURSTCNT,
@@ -142,13 +138,13 @@ module darius_dual68k_top
 	output wire [63:0] DDRAM_DIN,
 	output wire  [7:0] DDRAM_BE,
 	output wire        DDRAM_WE,
-	// Savestate (trigger da savestate_ui nel Template)
+	// Savestate (trigger from savestate_ui in the Template)
 	input  wire        ss_save,
 	input  wire        ss_load,
 	input  wire  [3:0] ss_slot,
-	input  wire        paused_real,    // paused_safe registrato a vblank (Template)
-	output wire        ss_pause_out,   // verso il hook ss_pause di paused_safe
-	// OSD mixer gain: 9 selettori 4-bit (default = 4'd0 -> mixer invariato)
+	input  wire        paused_real,    // paused_safe registered at vblank (Template)
+	output wire        ss_pause_out,   // to the ss_pause hook of paused_safe
+	// OSD mixer gain: 9 4-bit selectors (default = 4'd0 -> mixer unchanged)
 	input  wire [3:0]  mix_sel_fm0, mix_sel_fm1,
 	input  wire [3:0]  mix_sel_p0a, mix_sel_p0b, mix_sel_p0c,
 	input  wire [3:0]  mix_sel_p1a, mix_sel_p1b, mix_sel_p1c,
@@ -227,7 +223,6 @@ wire        main_e100_rd;
 wire        main_e100_wr;
 wire [10:0] main_e100_addr;
 wire [15:0] main_e100_wdata;
-wire        main_d000_rd;
 wire        main_d000_wr;
 wire [14:0] main_d000_addr;
 wire [15:0] main_d000_wdata;
@@ -247,13 +242,7 @@ wire [14:0] sub_ram_addr;
 wire [15:0] sub_ram_wdata;
 wire        cpua_ctrl_wr;
 wire [7:0]  cpua_ctrl_data;
-wire        main_pc060ha_port_wr;
-wire [7:0]  main_pc060ha_port_data;
-wire        main_pc060ha_comm_wr;
-wire [7:0]  main_pc060ha_comm_data;
 reg  [7:0]  cpua_ctrl_reg;
-reg  [7:0]  main_pc060ha_port_reg;
-reg  [7:0]  main_pc060ha_comm_reg;
 wire        main_iack;
 wire        sub_iack;
 wire [2:0]  main_ipl_n;
@@ -266,10 +255,6 @@ wire  [7:0] pc060_snd_wdata;
 wire  [7:0] pc060_snd_rdata;
 wire        pc060_snd_nmi_n;
 wire        pc060_snd_reset;
-
-// vblank a livello top (per il gate del save: iniettare IRQ7 solo a fine
-// vblank, quando la VBL-ISR del gioco ha gia' ricompilato la lista sprite).
-wire vblank_area_top = (render_y_nat >= 9'd224);
 
 // --- VBlank IRQ4 generation (cpp: set_vblank_int irq4_line_hold, both CPUs) ---
 
@@ -319,21 +304,7 @@ always @(posedge clk) begin
 		cpua_ctrl_reg <= cpua_ctrl_data;
 end
 
-always @(posedge clk) begin
-	if (reset)
-		main_pc060ha_port_reg <= 8'h00;
-	else if (main_pc060ha_port_wr)
-		main_pc060ha_port_reg <= main_pc060ha_port_data;
-end
-
-always @(posedge clk) begin
-	if (reset)
-		main_pc060ha_comm_reg <= 8'h00;
-	else if (main_pc060ha_comm_wr)
-		main_pc060ha_comm_reg <= main_pc060ha_comm_data;
-end
-
-// PC060HA — real protocol handler (jtrastan_pc060 rewrite, single clock)
+// PC060HA - mailbox between the 68000 and the sound Z80 (pc060ha_link, written from the MAME description: docs/PC060HA.md)
 wire [7:0] pc060ha_main_rdata;
 
 // Main 68K CS: active when accessing C00000-C00003
@@ -343,7 +314,7 @@ wire pc060_main_addr = main_bus_addr[1];  // 0=port (C00000), 1=comm (C00002)
 wire pc060_main_wr = pc060_main_cs & ~main_bus_rnw;
 wire pc060_main_rd = pc060_main_cs &  main_bus_rnw;
 
-// [SS-HOOK] wire savestate PC060HA (dichiarate prima dell'istanza)
+// [SS-HOOK] PC060HA savestate wires (declared before the instance)
 wire [45:0] pc060_ss_out, pc060_ss_in;
 wire        pc060_ss_ld;
 
@@ -386,8 +357,8 @@ always @(*) case (clk_sel)
 	3'd1: main_clk_den = 8'd4;   // 48/4  = 12MHz
 	3'd2: main_clk_den = 8'd3;   // 48/3  = 16MHz
 	3'd3: main_clk_den = 8'd2;   // 48/2  = 24MHz
-	3'd4: main_clk_den = 8'd2;   // 32MHz non ottenibile da 48 (servirebbe /1,5): 24MHz
-	3'd5: main_clk_den = 8'd2;   // 48MHz non ottenibile (servirebbe /1): 24MHz
+	3'd4: main_clk_den = 8'd2;   // 32MHz not obtainable from 48 (would need /1.5): 24MHz
+	3'd5: main_clk_den = 8'd2;   // 48MHz not obtainable (would need /1): 24MHz
 	default: main_clk_den = 8'd6;
 endcase
 
@@ -398,24 +369,22 @@ always @(*) case (sub_clk_sel)
 	3'd1: sub_clk_den = 8'd4;   // 48/4  = 12MHz
 	3'd2: sub_clk_den = 8'd3;   // 48/3  = 16MHz
 	3'd3: sub_clk_den = 8'd2;   // 48/2  = 24MHz
-	3'd4: sub_clk_den = 8'd2;   // 32MHz non ottenibile da 48 (servirebbe /1,5): 24MHz
-	3'd5: sub_clk_den = 8'd2;   // 48MHz non ottenibile (servirebbe /1): 24MHz
+	3'd4: sub_clk_den = 8'd2;   // 32MHz not obtainable from 48 (would need /1.5): 24MHz
+	3'd5: sub_clk_den = 8'd2;   // 48MHz not obtainable (would need /1): 24MHz
 	default: sub_clk_den = 8'd6;
 endcase
 
-// Savestate dei 68000: m68k_ss_seq (piu' sotto) sostituisce il dato e l'IPL delle due CPU e ne comanda pausa e
-// reset; qui i function code che gli servono.
+// Savestate of the 68000s: m68k_ss_seq (further below) replaces the data and the IPL of the two CPUs and controls their pause and
+// reset; here the function codes it needs.
 wire [2:0]  main_fc, sub_fc;
-// (SS7) savestate esterno dei due 68000 verso i nodi: comandi da flop; mux del dato e dell'IPL qui, nella forma del
-// savestate del gioco (halt_n = ~(pausa & ~exec), IPL 7 / nascosto / sistema, dato sostituito / mappa)
+// (SS7) external savestate of the two 68000s towards the nodes: commands from flops; data and IPL mux here, in the form of the
+// game's savestate (halt_n = ~(pause & ~exec), IPL 7 / hidden / system, data replaced / map)
 wire        ss68_m_exec, ss68_s_exec, ss68_m_ovr, ss68_s_ovr, ss68_m_ssp, ss68_s_ssp;
 wire        ss68_m_i7, ss68_s_i7, ss68_m_hide, ss68_s_hide, ss68_m_srst, ss68_s_srst;
 wire [15:0] ss68_word, ss68_sec_word;
+wire        main_cenb, sub_cenb;   // phi2 of the two CPUs after the pause: hidden sample of the savestate level 7
 
-darius_cpu_node #(
-	.CPU_ID(1'b0),
-	.CORE_IMPL(MAIN_CORE_IMPL)
-) u_main_cpu (
+darius_cpu_node u_main_cpu (
 	.clk(clk),
 	.reset(reset),
 	.soft_reset(ss68_m_srst),
@@ -426,35 +395,17 @@ darius_cpu_node #(
 	.bus_din(ss68_m_ovr ? (ss68_m_ssp ? ss68_sec_word : ss68_word) : main_bus_rdata),
 	.bus_cs(main_bus_cs),
 	.bus_busy(main_bus_busy),
-	.dev_br(1'b0),
 	.bus_addr(main_bus_addr),
 	.bus_asn(main_bus_asn),
 	.bus_rnw(main_bus_rnw),
 	.bus_dsn(main_bus_dsn),
 	.bus_dout(main_bus_dout),
-	.dbg_pc(),
-	.dbg_fc(main_fc),
-	.dbg_dtackn(),
-	.dbg_fave(),
-	.dbg_fworst(),
+	.fc(main_fc),
 	.iack(main_iack),
-	.bus_rw_raw(),
-	.ss_cen_raw(),
-	.ss_cenb_raw(),
-	.ss_cen_g(1'b0),
-	.ss_cenb_g(1'b0),
-	.ss_gate_q(1'b0),
-	.ss_gate_raw(1'b0),
-	.ss_ovr(1'b0),
-	.ss_word(16'd0),
-	.ss_ovr_c(1'b0),
-	.ss_word_c(16'd0)
+	.cenb(main_cenb)
 );
 
-darius_cpu_node #(
-	.CPU_ID(1'b1),
-	.CORE_IMPL(SUB_CORE_IMPL)
-) u_sub_cpu (
+darius_cpu_node u_sub_cpu (
 	.clk(clk),
 	.reset(reset),
 	.soft_reset((HOLD_SUB_IN_RESET ? 1'b1 : ~cpua_ctrl_reg[0]) | ss68_s_srst),
@@ -465,29 +416,14 @@ darius_cpu_node #(
 	.bus_din(ss68_s_ovr ? (ss68_s_ssp ? ss68_sec_word : ss68_word) : sub_bus_rdata),
 	.bus_cs(sub_bus_cs),
 	.bus_busy(sub_bus_busy),
-	.dev_br(1'b0),
 	.bus_addr(sub_bus_addr),
 	.bus_asn(sub_bus_asn),
 	.bus_rnw(sub_bus_rnw),
 	.bus_dsn(sub_bus_dsn),
 	.bus_dout(sub_bus_dout),
-	.dbg_pc(),
-	.dbg_fc(sub_fc),
-	.dbg_dtackn(),
-	.dbg_fave(),
-	.dbg_fworst(),
+	.fc(sub_fc),
 	.iack(sub_iack),
-	.bus_rw_raw(),
-	.ss_cen_raw(),
-	.ss_cenb_raw(),
-	.ss_cen_g(1'b0),
-	.ss_cenb_g(1'b0),
-	.ss_gate_q(1'b0),
-	.ss_gate_raw(1'b0),
-	.ss_ovr(1'b0),
-	.ss_word(16'd0),
-	.ss_ovr_c(1'b0),
-	.ss_word_c(16'd0)
+	.cenb(sub_cenb)
 );
 
 darius_maincpu_map #(
@@ -537,7 +473,6 @@ darius_maincpu_map #(
 	.bus_busy(main_bus_busy),
 	.rom_rdata(main_rom_rdata),
 	.rom_ready(main_rom_ready),
-	.cpua_ctrl_q(cpua_ctrl_reg),
 	.shared_rdata(shared_main_rdata),
 	.shared_ready(shared_main_ready),
 	.shared_rd(main_shared_rd),
@@ -569,7 +504,7 @@ darius_maincpu_map #(
 	.e100_addr(main_e100_addr),
 	.e100_wdata(main_e100_wdata),
 	.d000_rdata(d000_main_rdata),
-	.d000_rd(main_d000_rd),
+	.d000_rd(),
 	.d000_wr(main_d000_wr),
 	.d000_addr(main_d000_addr),
 	.d000_wdata(main_d000_wdata),
@@ -581,10 +516,10 @@ darius_maincpu_map #(
 	.palette_wdata(main_palette_wdata),
 	.cpua_ctrl_wr(cpua_ctrl_wr),
 	.cpua_ctrl_data(cpua_ctrl_data),
-	.pc060ha_port_wr(main_pc060ha_port_wr),
-	.pc060ha_port_data(main_pc060ha_port_data),
-	.pc060ha_comm_wr(main_pc060ha_comm_wr),
-	.pc060ha_comm_data(main_pc060ha_comm_data),
+	.pc060ha_port_wr(),
+	.pc060ha_port_data(),
+	.pc060ha_comm_wr(),
+	.pc060ha_comm_data(),
 	.pc060ha_comm_rdata(pc060ha_main_rdata),
 	.rom_addr(main_rom_addr),
 	.rom_req(main_rom_req),
@@ -645,12 +580,12 @@ darius_subcpu_map #(
 );
 
 // =====================================================================
-// Savestate (pattern BoogieWings/F2, portato 1:1)
-// SS_IDX_* = indice univoco di ogni blocco di stato (come BW boogwings_top).
-// Adaptor interposti sulla porta SUB delle RAM dual-port (CPU ferme durante
-// gather/scatter) e sull'unica porta delle RAM locali.
+// Savestate (BoogieWings/F2 pattern, ported 1:1)
+// SS_IDX_* = unique index of each state block (as in BW boogwings_top).
+// Adaptors inserted on the SUB port of the dual-port RAMs (CPUs halted during
+// gather/scatter) and on the single port of the local RAMs.
 // =====================================================================
-localparam SS_IDX_GLOBAL   = 0;   // sezione del savestate dei 68000 (m68k_ss_seq: 4 parole)
+localparam SS_IDX_GLOBAL   = 0;   // section of the 68000 savestate (m68k_ss_seq: 4 words)
 localparam SS_IDX_MAIN_RAM = 1;
 localparam SS_IDX_SUB_RAM  = 2;
 localparam SS_IDX_SHARED   = 3;
@@ -661,26 +596,27 @@ localparam SS_IDX_FG_MIR   = 7;
 localparam SS_IDX_E100     = 8;
 localparam SS_IDX_VRAM     = 9;
 localparam SS_IDX_CTRL     = 10;  // cpua_ctrl_reg + scroll regs (slave inline)
-localparam SS_IDX_FGPAL    = 11;  // copia snooped palette FG
-localparam SS_IDX_SPRPAL   = 12;  // copia snooped palette sprite
-localparam SS_IDX_PAL_L    = 13;  // copie pal interne ai 3 panel renderer
+localparam SS_IDX_FGPAL    = 11;  // snooped copy of the FG palette
+localparam SS_IDX_SPRPAL   = 12;  // snooped copy of the sprite palette
+localparam SS_IDX_PAL_L    = 13;  // internal pal copies of the 3 panel renderers
 localparam SS_IDX_PAL_C    = 14;
 localparam SS_IDX_PAL_R    = 15;
-localparam SS_IDX_SPR_LOC  = 16;  // OBJ RAM locale del sprite renderer
-localparam SS_IDX_ZRAM     = 17;  // audio Fase A: RAM Z80A 4KB (hook esterno)
-localparam SS_IDX_AMISC    = 18;  // audio Fase A: bank/cmd/pan/msm (hook esterno)
-localparam SS_IDX_YMSH1    = 19;  // audio Fase B: shadow registri YM1
-localparam SS_IDX_YMSH2    = 20;  // audio Fase B: shadow registri YM2
-localparam SS_IDX_Z80A     = 21;  // audio Fase C: stato rmZ80 Z80A (274 bit nei bassi di 358)
-localparam SS_IDX_Z80B     = 22;  // audio Fase C: stato rmZ80 Z80B (274 bit nei bassi di 358)
-localparam SS_IDX_PC060    = 23;  // audio: handshake PC060HA (46 bit)
-localparam SS_NSLAVES      = 24;
-localparam SS_MS_COUNT     = 32;  // potenza di 2 >= NSLAVES (regola BW)
+localparam SS_IDX_SPR_LOC  = 16;  // local OBJ RAM of the sprite renderer
+localparam SS_IDX_ZRAM     = 17;  // audio Phase A: Z80A RAM 4KB (external hook)
+localparam SS_IDX_AMISC    = 18;  // audio Phase A: bank/cmd/pan/msm (external hook)
+localparam SS_IDX_YM1      = 19;  // audio Phase B: internal savestate of rmYM2203 no.1
+localparam SS_IDX_YM2      = 20;  // audio Phase B: internal savestate of rmYM2203 no.2
+localparam SS_IDX_Z80A     = 21;  // audio Phase C: rmZ80 Z80A state (274 bits in the low part of 358)
+localparam SS_IDX_Z80B     = 22;  // audio Phase C: rmZ80 Z80B state (274 bits in the low part of 358)
+localparam SS_IDX_PC060    = 23;  // audio: PC060HA handshake (46 bits)
+localparam SS_IDX_MSM      = 24;  // audio Phase B: internal savestate of rmMSM5205
+localparam SS_NSLAVES      = 25;
+localparam SS_MS_COUNT     = 32;  // power of 2 >= NSLAVES (BW rule)
 
 ssbus_if ssbus();
 ssbus_if ssb[SS_NSLAVES]();
 
-// --- u_shared_ram: adaptor sulla porta SUB ---
+// --- u_shared_ram: adaptor on the SUB port ---
 wire        sshr_we_lo, sshr_we_hi;
 wire [11:0] sshr_addr;
 wire [15:0] sshr_wdata;
@@ -717,7 +653,7 @@ darius_shared_ram #(
 	.sub_ready(shared_sub_ready)
 );
 
-// --- u_sprite_ram: adaptor sulla porta SUB ---
+// --- u_sprite_ram: adaptor on the SUB port ---
 wire        sspr_we_lo, sspr_we_hi;
 wire [10:0] sspr_addr;
 wire [15:0] sspr_wdata;
@@ -773,7 +709,6 @@ wire [1:0]  mirror_portb_be    = mirror_sub_active ? sub_bus_be    : 2'b11;
 wire [13:0] mirror_portb_addr  = mirror_sub_active ? sub_fg_addr   : fg_render_addr;
 wire [15:0] mirror_portb_wdata = sub_fg_wdata;
 wire [15:0] mirror_portb_rdata;
-wire        mirror_portb_ready;
 
 // Stall renderer when sub writes on mirror (same 2-cycle recovery as old mux)
 reg mirror_sub_active_d, mirror_sub_active_d2;
@@ -784,7 +719,7 @@ end
 assign fg_render_stall = mirror_sub_active | mirror_sub_active_d | mirror_sub_active_d2;
 assign fg_render_rdata = mirror_portb_rdata;
 
-// --- u_fg_ram: adaptor sulla porta SUB ---
+// --- u_fg_ram: adaptor on the SUB port ---
 wire        sfg_we_lo, sfg_we_hi;
 wire [13:0] sfg_addr;
 wire [15:0] sfg_wdata;
@@ -822,8 +757,8 @@ darius_shared_ram #(
 	.sub_ready(fg_sub_ready)
 );
 
-// --- u_fg_ram_mirror: adaptor sulla porta B (mux renderer/sub) — come i
-//     mirror di BW (SS_IDX dedicato, si salva/ripristina anche la copia) ---
+// --- u_fg_ram_mirror: adaptor on port B (renderer/sub mux) — like the
+//     BW mirrors (dedicated SS_IDX, the copy is saved/restored too) ---
 wire        sfgm_we_lo, sfgm_we_hi;
 wire [13:0] sfgm_addr;
 wire [15:0] sfgm_wdata;
@@ -858,10 +793,10 @@ darius_shared_ram #(
 	.sub_addr(sfgm_addr),
 	.sub_wdata(sfgm_wdata),
 	.sub_rdata(mirror_portb_rdata),
-	.sub_ready(mirror_portb_ready)
+	.sub_ready()
 );
 
-// --- u_main_ram: adaptor sull'unica porta (CPU ferma durante SS) ---
+// --- u_main_ram: adaptor on the single port (CPU halted during SS) ---
 wire        smr_we_lo, smr_we_hi;
 wire [14:0] smr_addr;
 wire [15:0] smr_wdata;
@@ -889,7 +824,7 @@ darius_local_ram #(
 	.rdata(main_ram_rdata)
 );
 
-// --- u_main_e100_ram: adaptor sull'unica porta ---
+// --- u_main_e100_ram: adaptor on the single port ---
 wire        se1_we_lo, se1_we_hi;
 wire [10:0] se1_addr;
 wire [15:0] se1_wdata;
@@ -917,7 +852,7 @@ darius_local_ram #(
 	.rdata(main_e100_rdata)
 );
 
-// --- u_palette_ram: adaptor sulla porta SUB (sub_rd libero) ---
+// --- u_palette_ram: adaptor on the SUB port (sub_rd free) ---
 wire        spal_we_lo, spal_we_hi;
 wire [10:0] spal_addr;
 wire [15:0] spal_wdata;
@@ -953,7 +888,7 @@ darius_shared_ram #(
 	.sub_ready(palette_sub_ready)
 );
 
-// --- u_sub_ram: adaptor sull'unica porta ---
+// --- u_sub_ram: adaptor on the single port ---
 wire        ssr_we_lo, ssr_we_hi;
 wire [14:0] ssr_addr;
 wire [15:0] ssr_wdata;
@@ -996,7 +931,7 @@ darius_local_ram #(
 (* ramstyle = "M10K,no_rw_check" *) reg [7:0] unified_vram_hi [0:32767];
 (* ramstyle = "M10K,no_rw_check" *) reg [7:0] unified_vram_lo [0:32767];
 
-// Port A: CPU (read + write with byte enable) — adaptor savestate interposto
+// Port A: CPU (read + write with byte enable) — savestate adaptor inserted
 wire        svr_we_lo, svr_we_hi;
 wire [14:0] svr_addr;
 wire [15:0] svr_wdata;
@@ -1053,7 +988,7 @@ wire        r0_opaque, r1_opaque, r2_opaque;
 
 // Debug from LEFT renderer only
 
-// Savestate: load registri scroll/ctrl (da adaptor CTRL, broadcast ai 3 pannelli)
+// Savestate: load of the scroll/ctrl registers (from the CTRL adaptor, broadcast to the 3 panels)
 wire        ss_regs_ld;
 wire [15:0] ss_xs0, ss_xs1, ss_ys0, ss_ys1, ss_c0, ss_c1;
 
@@ -1075,7 +1010,6 @@ darius_panel_renderer #(.X_OFFSET(10'd0), .H_PIXELS(10'd288), .SS_IDX(SS_IDX_PAL
 	.xscroll_l0(xscroll_l0), .xscroll_l1(xscroll_l1),
 	.yscroll_l0(yscroll_l0), .yscroll_l1(yscroll_l1),
 	.ctrl_l0(ctrl_l0), .ctrl_l1(ctrl_l1),
-	.l0_xoff(l0_xoff), .l0_yoff(l0_yoff), .l1_xoff(l1_xoff), .l1_yoff(l1_yoff),
 	.tile_rgb(r0_rgb), .tile_prio(r0_prio), .tile_opaque(r0_opaque),
 	.dbg_tile_code(), .dbg_tile_attr(),
 	.dbg_tile_romdata()
@@ -1099,7 +1033,6 @@ darius_panel_renderer #(.X_OFFSET(10'd288), .H_PIXELS(10'd288), .SS_IDX(SS_IDX_P
 	.xscroll_l0(), .xscroll_l1(),
 	.yscroll_l0(), .yscroll_l1(),
 	.ctrl_l0(), .ctrl_l1(),
-	.l0_xoff(l0_xoff), .l0_yoff(l0_yoff), .l1_xoff(l1_xoff), .l1_yoff(l1_yoff),
 	.tile_rgb(r1_rgb), .tile_prio(r1_prio), .tile_opaque(r1_opaque),
 	.dbg_tile_code(), .dbg_tile_attr(), .dbg_tile_romdata()
 );
@@ -1122,20 +1055,19 @@ darius_panel_renderer #(.X_OFFSET(10'd576), .H_PIXELS(10'd288), .SS_IDX(SS_IDX_P
 	.xscroll_l0(), .xscroll_l1(),
 	.yscroll_l0(), .yscroll_l1(),
 	.ctrl_l0(), .ctrl_l1(),
-	.l0_xoff(l0_xoff), .l0_yoff(l0_yoff), .l1_xoff(l1_xoff), .l1_yoff(l1_yoff),
 	.tile_rgb(r2_rgb), .tile_prio(r2_prio), .tile_opaque(r2_opaque),
 	.dbg_tile_code(), .dbg_tile_attr(), .dbg_tile_romdata()
 );
 
-// Sprite renderer ROM interface (lato RENDERER: renderer <-> cache)
+// Sprite renderer ROM interface (RENDERER side: renderer <-> cache)
 wire [23:0] sprite_romaddr;
 wire        sprite_romreq;
 wire [31:0] sprite_romdata;
 wire        sprite_romvalid;
-// Sprite ROM interface (lato BACKEND: cache <-> porta grafica 3 di sdrc_darius)
-// La sprite_rom_cache si interpone: gli sprite che riusano lo stesso tile/row
-// (oggetti grandi, ripetizioni, animazioni) fanno HIT in 1 ck senza toccare la
-// SDRAM -> niente contesa/annegamento coi tile in frame densi.
+// Sprite ROM interface (BACKEND side: cache <-> graphics port 3 of sdrc_darius)
+// The sprite_rom_cache sits in between: sprites that reuse the same tile/row
+// (large objects, repetitions, animations) HIT in 1 ck without touching the
+// SDRAM -> no contention/drowning with the tiles in dense frames.
 wire [23:0] spr_be_addr;
 wire        spr_be_req;
 wire [31:0] spr_be_data;
@@ -1163,8 +1095,8 @@ wire fg_pal_wr = fg_pal_wr_pulse && fg_pal_sel;
 (* ramstyle = "M10K,no_rw_check" *) reg [7:0] fg_pal_ram_hi [0:2047];
 (* ramstyle = "M10K,no_rw_check" *) reg [7:0] fg_pal_ram_lo [0:2047];
 
-// Adaptor savestate sulla gamba SUB (durante SS il main è fermo, la gamba è
-// libera). Lettura di gather sul write-leg (stessa porta fisica delle write).
+// Savestate adaptor on the SUB leg (during SS the main is halted, the leg is
+// free). Gather read on the write-leg (same physical port as the writes).
 wire        sfp_we_lo, sfp_we_hi;
 wire [10:0] sfp_addr;
 wire [15:0] sfp_wdata;
@@ -1181,8 +1113,8 @@ ss_ram16_adaptor #(.WIDTHAD(11), .SS_IDX(SS_IDX_FGPAL)) u_ss_fgpal (
 	.ssbus(ssb[SS_IDX_FGPAL])
 );
 
-// Porta B unica (write muxata main/sub-ss + read di gather sullo stesso addr);
-// porta A = lookup renderer. 2 porte totali = M10K true dual port.
+// Single port B (muxed main/sub-ss write + gather read on the same addr);
+// port A = renderer lookup. 2 ports total = M10K true dual port.
 wire [10:0] fgp_b_addr  = fg_pal_wr ? main_bus_addr[11:1] : sfp_addr;
 wire [15:0] fgp_b_wdata = fg_pal_wr ? main_bus_dout       : sfp_wdata;
 wire        fgp_b_we_hi = fg_pal_wr ? main_bus_be[1]      : sfp_we_hi;
@@ -1207,9 +1139,9 @@ darius_fg_renderer u_fg_renderer (
 	.fg_rgb(fg_rgb), .fg_opaque(fg_opaque)
 );
 
-// GFX ROM: ogni cliente ha la sua porta in sdrc_darius
-// (req a livello + indirizzo in byte; valid impulso di un ciclo col dato a 32 bit),
-// cosi' le letture dei tre pannelli e degli sprite sono in volo insieme. La porta tile del bridge resta ferma.
+// GFX ROM: each client has its own port in sdrc_darius
+// (level req + byte address; valid one-cycle pulse with the 32-bit data),
+// so the reads of the three panels and of the sprites are in flight together. The bridge's tile port stays idle.
 assign gfx_req  = {spr_be_req,  r2_tilerom_req,  r1_tilerom_req,  r0_tilerom_req};
 assign gfx_addr = {spr_be_addr, r2_tilerom_addr, r1_tilerom_addr, r0_tilerom_addr};
 assign r0_tilerom_data  = gfx_data[ 31: 0];  assign r0_tilerom_valid = gfx_valid[0];
@@ -1253,7 +1185,7 @@ wire spr_pal_wr = spr_pal_wr_active && !spr_pal_seen && spr_pal_sel;
 (* ramstyle = "M10K,no_rw_check" *) reg [7:0] spr_pal_ram_hi [0:2047];
 (* ramstyle = "M10K,no_rw_check" *) reg [7:0] spr_pal_ram_lo [0:2047];
 
-// Adaptor savestate sulla gamba SUB (stesso schema della palette FG)
+// Savestate adaptor on the SUB leg (same scheme as the FG palette)
 wire        ssp2_we_lo, ssp2_we_hi;
 wire [10:0] ssp2_addr;
 wire [15:0] ssp2_wdata;
@@ -1301,8 +1233,8 @@ darius_sprite_renderer #(.SS_IDX(SS_IDX_SPR_LOC)) u_sprite (
 	.ship_x(ship_x), .ship_commit(ship_commit)
 );
 
-// Cache ROM sprite interposta (renderer <-> cache <-> porta grafica 3). Port di Darius2
-// (stesso HW), backend adattato alla porta SDRAM (pulse/valid) e cache RADDOPPIATA.
+// Interposed sprite ROM cache (renderer <-> cache <-> graphics port 3). Port from Darius2
+// (same HW), backend adapted to the SDRAM port (pulse/valid) and cache DOUBLED.
 sprite_rom_cache u_spr_cache (
 	.clk(clk), .reset(reset),
 	.req_addr(sprite_romaddr), .req_pulse(sprite_romreq),
@@ -1314,27 +1246,27 @@ sprite_rom_cache u_spr_cache (
 // =====================================================================
 // Audio subsystem — 2× Z80 + YM2203 ×2 + MSM5205 + PC060HA
 // =====================================================================
-// [SS-HOOK] wire dei hook savestate audio (adaptor nel blocco framework)
+// [SS-HOOK] wires of the audio savestate hooks (adaptors in the framework block)
 wire        ss_zram_cpu_we, ss_zram_we;
 wire [11:0] ss_zram_cpu_addr, ss_zram_addr;
 wire  [7:0] ss_zram_cpu_wdata, ss_zram_wdata, ss_zram_q;
 wire        ss_amisc_ld;
-wire [55:0] ss_amisc_in, ss_amisc_out;
-wire        ss_ym1_wr, ss_ym2_wr, ss_ym_a0;
-wire  [7:0] ss_ym_wdata;
-wire        ss_ymrp_active, ss_ymrp_cs1, ss_ymrp_cs2, ss_ymrp_a0, ss_ymrp_wr;
-wire  [7:0] ss_ymrp_data;
-wire        ss_ym_replay_busy;
-wire        ss_ce_ym;   // [FIX ottava] tick campionamento jt03 verso il replay
+wire [56:0] ss_amisc_in, ss_amisc_out;
+wire  [9:0] ss_ym1_ssaddr, ss_ym2_ssaddr;
+wire [31:0] ss_ym1_sswdata, ss_ym2_sswdata, ss_ym1_ssrdata, ss_ym2_ssrdata;
+wire        ss_ym1_sswe, ss_ym2_sswe;
+wire  [1:0] ss_msm_ssaddr;
+wire [31:0] ss_msm_sswdata, ss_msm_ssrdata;
+wire        ss_msm_sswe;
 wire [357:0] z80a_ss_in, z80a_ss_out;  wire z80a_ss_wr;
 wire [357:0] z80b_ss_in, z80b_ss_out;  wire z80b_ss_wr;
 
-// [SS-HOOK] impulso al RILASCIO della pausa-savestate = quando TUTTO il restore
-// e' concluso (68k restore + replay YM, coperti da ss_pause_out). Risincronizza
-// le fasi dei clock-enable audio (ce_cnt/msm_ce_cnt) -> l'audio riparte SEMPRE
-// da fase 0 = restore deterministico, indipendente dal momento in cui lo si fa.
-// NON e' il rilascio della pausa-utente (usa ss_pause_out, specifico savestate).
-// A SS spento ss_pause_out=0 sempre -> impulso mai attivo -> TRASPARENTE.
+// [SS-HOOK] pulse on RELEASE of the savestate pause = when the WHOLE restore
+// is complete (covered by ss_pause_out). Resynchronizes
+// the phases of the audio clock-enables (ce_cnt/msm_ce_cnt) -> the audio ALWAYS restarts
+// from phase 0 = deterministic restore, independent of the moment it is done.
+// NOT the release of the user pause (uses ss_pause_out, savestate-specific).
+// With SS off ss_pause_out=0 always -> pulse never active -> TRANSPARENT.
 reg  ss_pause_out_d;
 always @(posedge clk) ss_pause_out_d <= ss_pause_out;
 wire ss_restore_release = ss_pause_out_d & ~ss_pause_out;
@@ -1359,23 +1291,22 @@ darius_audio_z80 u_audio (
 	.snd_nmi_n(pc060_snd_nmi_n),
 	.snd_reset_in(pc060_snd_reset),
 	.audio_l(audio_l), .audio_r(audio_r),
-	// [SS-HOOK] Fase A: ZRAM interposta + registri misc (adaptor sotto, nel
-	// blocco framework). Rimozione SS: ss_zram_* = ss_zram_cpu_*, ld = 0.
+	// [SS-HOOK] Phase A: interposed ZRAM + misc registers (adaptor below, in the
+	// framework block). SS removal: ss_zram_* = ss_zram_cpu_*, ld = 0.
 	.ss_zram_cpu_we(ss_zram_cpu_we), .ss_zram_cpu_addr(ss_zram_cpu_addr),
 	.ss_zram_cpu_wdata(ss_zram_cpu_wdata),
 	.ss_zram_we(ss_zram_we), .ss_zram_addr(ss_zram_addr),
 	.ss_zram_wdata(ss_zram_wdata), .ss_zram_q(ss_zram_q),
 	.ss_amisc_ld(ss_amisc_ld), .ss_amisc_in(ss_amisc_in),
 	.ss_amisc_out(ss_amisc_out),
-	// [SS-HOOK] Fase B: snoop YM + injector replay
-	.ss_ym1_wr(ss_ym1_wr), .ss_ym2_wr(ss_ym2_wr),
-	.ss_ym_a0(ss_ym_a0), .ss_ym_wdata(ss_ym_wdata),
-	.ss_ymrp_active(ss_ymrp_active),
-	.ss_ymrp_cs1(ss_ymrp_cs1), .ss_ymrp_cs2(ss_ymrp_cs2),
-	.ss_ymrp_a0(ss_ymrp_a0), .ss_ymrp_data(ss_ymrp_data),
-	.ss_ymrp_wr(ss_ymrp_wr),
-	.ss_ce_ym(ss_ce_ym),   // [FIX ottava] verso il replay
-	// [SS-HOOK] Fase C: stato rmZ80 (2x 274 bit nelle sezioni da 358)
+	// [SS-HOOK] Phase B: internal savestate of the audio chips (ss_chip_slave slaves below)
+	.ss_ym1_ssaddr(ss_ym1_ssaddr), .ss_ym1_sswdata(ss_ym1_sswdata),
+	.ss_ym1_sswe(ss_ym1_sswe), .ss_ym1_ssrdata(ss_ym1_ssrdata),
+	.ss_ym2_ssaddr(ss_ym2_ssaddr), .ss_ym2_sswdata(ss_ym2_sswdata),
+	.ss_ym2_sswe(ss_ym2_sswe), .ss_ym2_ssrdata(ss_ym2_ssrdata),
+	.ss_msm_ssaddr(ss_msm_ssaddr), .ss_msm_sswdata(ss_msm_sswdata),
+	.ss_msm_sswe(ss_msm_sswe), .ss_msm_ssrdata(ss_msm_ssrdata),
+	// [SS-HOOK] Phase C: rmZ80 state (2x 274 bits in the 358-bit sections)
 	.ss_z80a_ssin(z80a_ss_in), .ss_z80a_ssout(z80a_ss_out), .ss_z80a_sswr(z80a_ss_wr),
 	.ss_z80b_ssin(z80b_ss_in), .ss_z80b_ssout(z80b_ss_out), .ss_z80b_sswr(z80b_ss_wr),
 	.mix_sel_fm0(mix_sel_fm0), .mix_sel_fm1(mix_sel_fm1),
@@ -1386,13 +1317,13 @@ darius_audio_z80 u_audio (
 );
 
 // =====================================================================
-// Savestate — framework (cablaggio 1:1 da BoogieWings boogwings_top)
+// Savestate — framework (wiring 1:1 from BoogieWings boogwings_top)
 // =====================================================================
 
-// --- Audio Fase A: adaptor ZRAM (8-bit) + registri misc, via hook esterni ---
-// I chip audio restano vanilla: qui si interpone solo la porta write della
-// RAM Z80A e si campionano/ricaricano i registri misc del modulo audio.
-// (wire dichiarate sopra u_audio, blocco [SS-HOOK])
+// --- Audio Phase A: ZRAM adaptor (8-bit) + misc registers, via external hooks ---
+// The audio chips stay vanilla: here only the write port of the
+// Z80A RAM is interposed and the misc registers of the audio module are sampled/reloaded.
+// (wires declared above u_audio, [SS-HOOK] block)
 ss_ram_adaptor #(.WIDTH(8), .WIDTHAD(12), .SS_IDX(SS_IDX_ZRAM)) u_ss_zram (
 	.clk(clk),
 	.wren_in(ss_zram_cpu_we),
@@ -1405,7 +1336,7 @@ ss_ram_adaptor #(.WIDTH(8), .WIDTHAD(12), .SS_IDX(SS_IDX_ZRAM)) u_ss_zram (
 	.ssbus(ssb[SS_IDX_ZRAM])
 );
 
-auto_save_adaptor #(.N_BITS(56), .SS_IDX(SS_IDX_AMISC)) u_ss_amisc (
+auto_save_adaptor #(.N_BITS(57), .SS_IDX(SS_IDX_AMISC)) u_ss_amisc (
 	.clk(clk),
 	.ssbus(ssb[SS_IDX_AMISC]),
 	.bits_in(ss_amisc_out),
@@ -1413,10 +1344,10 @@ auto_save_adaptor #(.N_BITS(56), .SS_IDX(SS_IDX_AMISC)) u_ss_amisc (
 	.bits_wr(ss_amisc_ld)
 );
 
-// --- Audio Fase C: stato delle due rmZ80 (savestate parallelo, rmZ80 docs/07 §4) ---
-// auto_save_adaptor (load a blocco unico su bits_wr=sentinella): rmZ80 carica tutto
-// lo stato in un clock con ss_load = bits_wr, a CPU ferme. La sezione resta da 358 bit:
-// rmZ80 ne usa i 274 bassi, gli 84 alti escono a 0. Trasparente a sswr=0.
+// --- Audio Phase C: state of the two rmZ80s (parallel savestate, rmZ80 docs/07 §4) ---
+// auto_save_adaptor (single-block load on bits_wr=sentinel): rmZ80 loads the whole
+// state in one clock with ss_load = bits_wr, with the CPUs halted. The section stays 358 bits:
+// rmZ80 uses the low 274 of them, the high 84 come out as 0. Transparent at sswr=0.
 auto_save_adaptor #(.N_BITS(358), .SS_IDX(SS_IDX_Z80A)) u_ss_z80a (
 	.clk(clk), .ssbus(ssb[SS_IDX_Z80A]),
 	.bits_in(z80a_ss_out), .bits_out(z80a_ss_in), .bits_wr(z80a_ss_wr)
@@ -1426,29 +1357,29 @@ auto_save_adaptor #(.N_BITS(358), .SS_IDX(SS_IDX_Z80B)) u_ss_z80b (
 	.bits_in(z80b_ss_out), .bits_out(z80b_ss_in), .bits_wr(z80b_ss_wr)
 );
 
-// (SS7y) livello "stream di caricamento in corso" per ss_ym_shadow: dall'avvio del caricamento alla fine dello stream
-reg  ss_ld_lvl = 1'b0, ss_busy_d = 1'b0;
-// (SS7p) gli impulsi di avvio dello stream escono da un flop che ha come soli utenti save_state_data e ss_ym_shadow
+// (SS7p) the stream start pulses come out of a flop whose only user is save_state_data
 reg  ss_do_save_q = 1'b0, ss_do_load_q = 1'b0;
-// --- Audio Fase B: shadow registri YM + replay al restore (chip vanilla) ---
-ss_ym_shadow #(.SS_IDX_SH1(SS_IDX_YMSH1), .SS_IDX_SH2(SS_IDX_YMSH2)) u_ss_ymsh (
-	.clk(clk),
-	.reset(reset),
-	.ce_ym(ss_ce_ym),   // [FIX ottava] limita ogni write del replay a 1 ce
-	.ym1_wr(ss_ym1_wr), .ym2_wr(ss_ym2_wr),
-	.a0(ss_ym_a0), .wdata(ss_ym_wdata),
-	.ss_mem_read(ss_ld_lvl),
-	.replay_busy(ss_ym_replay_busy),
-	.rp_active(ss_ymrp_active),
-	.rp_cs1(ss_ymrp_cs1), .rp_cs2(ss_ymrp_cs2),
-	.rp_a0(ss_ymrp_a0), .rp_data(ss_ymrp_data), .rp_wr(ss_ymrp_wr),
-	.ssb1(ssb[SS_IDX_YMSH1]),
-	.ssb2(ssb[SS_IDX_YMSH2])
+// --- Audio Phase B: internal savestate of the two rmYM2203s and of the rmMSM5205, one slave per chip ---
+// The transfer takes place inside the clean pause, with the chips halted (cen gated by the pause).
+ss_chip_slave #(.SS_IDX(SS_IDX_YM1), .AW(10)) u_ss_ym1 (
+	.clk(clk), .rst(reset),
+	.ss_addr(ss_ym1_ssaddr), .ss_wdata(ss_ym1_sswdata), .ss_we(ss_ym1_sswe), .ss_rdata(ss_ym1_ssrdata),
+	.ssbus(ssb[SS_IDX_YM1])
+);
+ss_chip_slave #(.SS_IDX(SS_IDX_YM2), .AW(10)) u_ss_ym2 (
+	.clk(clk), .rst(reset),
+	.ss_addr(ss_ym2_ssaddr), .ss_wdata(ss_ym2_sswdata), .ss_we(ss_ym2_sswe), .ss_rdata(ss_ym2_ssrdata),
+	.ssbus(ssb[SS_IDX_YM2])
+);
+ss_chip_slave #(.SS_IDX(SS_IDX_MSM), .AW(2)) u_ss_msm (
+	.clk(clk), .rst(reset),
+	.ss_addr(ss_msm_ssaddr), .ss_wdata(ss_msm_sswdata), .ss_we(ss_msm_sswe), .ss_rdata(ss_msm_ssrdata),
+	.ssbus(ssb[SS_IDX_MSM])
 );
 
-// --- CTRL: cpua_ctrl_reg + registri scroll/ctrl (auto_save_adaptor) ---
-// bits = {cpua_ctrl(8), xs0,xs1,ys0,ys1,c0,c1 (16 ciascuno)} = 104 bit.
-// Al restore bits_wr ricarica cpua_ctrl_reg e (broadcast) i regs dei 3 pannelli.
+// --- CTRL: cpua_ctrl_reg + scroll/ctrl registers (auto_save_adaptor) ---
+// bits = {cpua_ctrl(8), xs0,xs1,ys0,ys1,c0,c1 (16 each)} = 104 bits.
+// On restore bits_wr reloads cpua_ctrl_reg and (broadcast) the regs of the 3 panels.
 wire [103:0] ss_ctrl_out;
 wire [7:0]   ss_cpua_ctrl = ss_ctrl_out[103:96];
 assign {ss_xs0, ss_xs1, ss_ys0, ss_ys1, ss_c0, ss_c1} = ss_ctrl_out[95:0];
@@ -1460,24 +1391,16 @@ auto_save_adaptor #(.N_BITS(104), .SS_IDX(SS_IDX_CTRL)) u_ss_ctrl (
 	.bits_wr(ss_regs_ld)
 );
 
-// --- savestate dei due 68000 ---
+// --- savestate of the two 68000s ---
 wire ss_do_save, ss_do_load;
-always @(posedge clk) begin   // (SS7p) registro di passaggio verso il framework
+always @(posedge clk) begin   // (SS7p) pass-through register towards the framework
 	if (reset) begin ss_do_save_q <= 1'b0; ss_do_load_q <= 1'b0; end
 	else begin ss_do_save_q <= ss_do_save; ss_do_load_q <= ss_do_load; end
 end
 wire ss_busy;
-always @(posedge clk) begin   // (SS7y) caricamento in corso: sale con l'avvio, scende alla fine dello stream
-	if (reset) begin ss_ld_lvl <= 1'b0; ss_busy_d <= 1'b0; end
-	else begin
-		ss_busy_d <= ss_busy;
-		if (ss_do_load) ss_ld_lvl <= 1'b1;
-		else if (ss_busy_d && !ss_busy) ss_ld_lvl <= 1'b0;
-	end
-end
-wire ss_slot_empty;   // [FIX slot vuoto] da u_save_state a u_ss68k
+wire ss_slot_empty;   // [FIX empty slot] from u_save_state to u_ss68k
 
-// ---- (SS7) savestate esterno dei due 68000: m68k_ss_seq a sequenza (clean room); sezione = 4 parole su SS_IDX_GLOBAL
+// ---- (SS7) external savestate of the two 68000s: sequenced m68k_ss_seq (clean room); section = 4 words on SS_IDX_GLOBAL
 wire         ss68_pause;
 wire         ss68_sec_rd, ss68_sec_wr;
 wire [15:0]  ss68_sec_wdata;
@@ -1492,6 +1415,7 @@ m68k_ss_seq #(.N(2), .WIN_BASE(24'hFF0000), .H_SCR(24'hFF0040)) u_ss68k (
 	.cpu_fc({sub_fc, main_fc}),
 	.cpu_dout({sub_bus_dout, main_bus_dout}),
 	.cpu_in_reset({reset | (HOLD_SUB_IN_RESET ? 1'b1 : ~cpua_ctrl_reg[0]), reset}),
+	.cpu_cenb({sub_cenb, main_cenb}),
 	.cpu_exec({ss68_s_exec, ss68_m_exec}), .cpu_ovr({ss68_s_ovr, ss68_m_ovr}), .cpu_sspsel({ss68_s_ssp, ss68_m_ssp}),
 	.cpu_word(ss68_word), .cpu_ipl7({ss68_s_i7, ss68_m_i7}), .cpu_iplhide({ss68_s_hide, ss68_m_hide}),
 	.cpu_soft_reset({ss68_s_srst, ss68_m_srst}),
@@ -1502,10 +1426,10 @@ ss68_sec_slave #(.SS_IDX(SS_IDX_GLOBAL), .N_WORDS(4)) u_ss68k_sec (
 	.clk(clk), .ssbus(ssb[SS_IDX_GLOBAL]),
 	.word(ss68_sec_word), .rd(ss68_sec_rd), .wr(ss68_sec_wr), .wdata(ss68_sec_wdata)
 );
-// [SS-HOOK] la pausa resta alta anche durante replay YM e handler Z80
-assign ss_pause_out = ss68_pause | ss_ym_replay_busy;
+// [SS-HOOK] the savestate pause is the one of the 68000 sequence
+assign ss_pause_out = ss68_pause;
 
-// --- Gate DDR fra adapter audio (master gioco) e memory_stream (master SS) ---
+// --- DDR gate between audio adapter (game master) and memory_stream (SS master) ---
 wire  [7:0] audio_DDRAM_BURSTCNT;
 wire [28:0] audio_DDRAM_ADDR;
 wire        audio_DDRAM_RD;
@@ -1514,7 +1438,7 @@ wire  [7:0] audio_DDRAM_BE;
 wire        audio_DDRAM_WE;
 
 ddr_if ss_ddr();
-wire ss_hold, ss_ddr_grant;
+wire ss_ddr_grant;
 wire ss_tx_inflight = ss_ddr.read | ss_ddr.write;
 
 ss_ddr_gate #(.AW(29), .DRAIN_TH(3)) u_ss_ddr_gate (
@@ -1542,16 +1466,16 @@ ss_ddr_gate #(.AW(29), .DRAIN_TH(3)) u_ss_ddr_gate (
 	.DDRAM_DIN      (DDRAM_DIN),
 	.DDRAM_BE       (DDRAM_BE),
 	.DDRAM_WE       (DDRAM_WE),
-	.ss_hold        (ss_hold),
+	.ss_hold        (),
 	.ss_ddr_grant   (ss_ddr_grant)
 );
 
-// ddr_if del savestate <-> bus fisico (pattern BW: stall finche' non c'e' grant)
+// savestate ddr_if <-> physical bus (BW pattern: stall until there is a grant)
 assign ss_ddr.rdata       = DDRAM_DOUT;
 assign ss_ddr.rdata_ready = ss_ddr_grant & DDRAM_DOUT_READY;
 assign ss_ddr.busy        = ~ss_ddr_grant | DDRAM_BUSY;
 
-// --- mux slave + master memory_stream ---
+// --- slave mux + memory_stream master ---
 ssbus_mux #(.COUNT(SS_NSLAVES)) ss_mux (
 	.clk     (clk),
 	.slave   (ssbus),
@@ -1566,7 +1490,7 @@ save_state_data #(.COUNT(SS_MS_COUNT)) u_save_state (
 	.write_start(ss_do_save_q),
 	.index      (ss_slot),
 	.busy       (ss_busy),
-	.slot_empty (ss_slot_empty),   // [FIX slot vuoto]
+	.slot_empty (ss_slot_empty),   // [FIX empty slot]
 	.ssbus      (ssbus)
 );
 

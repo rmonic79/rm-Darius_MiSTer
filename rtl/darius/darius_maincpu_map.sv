@@ -19,10 +19,10 @@
 
 */
 
-// darius_maincpu_map — Memory map del Main 68000.
-// Decode e dispatch bus della CPU principale verso ROM, main RAM, shared RAM,
-// sprite RAM, FG RAM, palette, I/O ports, PC060HA, watchdog e controlli
-// scroll/control. FSM TXN per accessi multi-ciclo a BRAM.
+// darius_maincpu_map — Memory map of the Main 68000.
+// Bus decode and dispatch of the main CPU to ROM, main RAM, shared RAM,
+// sprite RAM, FG RAM, palette, I/O ports, PC060HA, watchdog and
+// scroll/control controls. TXN FSM for multi-cycle BRAM accesses.
 
 module darius_maincpu_map
 #(
@@ -72,7 +72,6 @@ module darius_maincpu_map
 	output reg         bus_busy,
 	input  wire [15:0] rom_rdata,
 	input  wire        rom_ready,
-	input  wire [7:0]  cpua_ctrl_q,
 	input  wire [15:0] shared_rdata,
 	input  wire        shared_ready,
 	output reg         shared_rd,
@@ -412,7 +411,6 @@ always @(posedge clk) begin
 					end else if (sel_ctrl) begin
 						cpua_ctrl_data <= ((bus_wdata[15:8] != 8'h00) && (bus_wdata[7:0] == 8'h00)) ? bus_wdata[15:8] : bus_wdata[7:0];
 						cpua_ctrl_wr   <= ~bus_rnw;
-						// bus_rdata [moved to mux]      <= {8'h00, cpua_ctrl_q};
 						cs_hold        <= (16'h0001 << CS_CTRL);
 						txn_state      <= TXN_CTRL;
 					end else if (sel_wdog) begin

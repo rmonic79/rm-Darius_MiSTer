@@ -5,9 +5,9 @@
 */
 
 //============================================================================
-//  savestate_ui — trigger del savestate da tasti/gamepad/OSD
-//  Portato da savestate_ui.sv di Arcade-TaitoF2 (Martin Donlon).
-//  Genera ss_save/ss_load + slot da: Alt+F1-F4 (save), F1-F4 (load),
+//  savestate_ui — savestate triggers from keys/gamepad/OSD
+//  Ported from savestate_ui.sv of Arcade-TaitoF2 (Martin Donlon).
+//  Generates ss_save/ss_load + slot from: Alt+F1-F4 (save), F1-F4 (load),
 //  gamepad (SS+Down=save, SS+Up=load, SS+L/R=slot), OSD status bits.
 //============================================================================
 
@@ -24,7 +24,7 @@ module savestate_ui #(parameter INFO_TIMEOUT_BITS)
     input            joyStart,
     input            joyRewind,
     input            rewindEnable,
-    input      [3:0] status_slot,  // Darius: 16 slot
+    input      [3:0] status_slot,  // Darius: 16 slots
     input            autoincslot,
     input      [1:0] OSD_saveload,
     output reg       ss_save,
@@ -73,11 +73,11 @@ always @(posedge clk) begin
     if(allow_ss) begin
     
         // keyboard
-        // Darius 16 slot: F1-F4 NON forzano piu' ss_base (semantica BW 4-slot:
-        // F-tasto = slot). Qui lo slot lo sceglie SOLO l'OSD (status_slot):
-        // il forcing sovrascriveva la selezione OSD -> save/load sempre slot 1
-        // -> una sola regione DDR scritta -> il Main aggiornava solo .ss1.
-        // Ora i tasti F agiscono tutti sullo slot selezionato in OSD.
+        // Darius 16 slots: F1-F4 NO longer force ss_base (BW 4-slot semantics:
+        // F-key = slot). Here the slot is chosen ONLY by the OSD (status_slot):
+        // the forcing overwrote the OSD selection -> save/load always slot 1
+        // -> only one DDR region written -> the Main updated only .ss1.
+        // Now the F keys all act on the slot selected in the OSD.
         if(old_state != ps2_key[10]) begin
             case(ps2_key[7:0])
                 'h11: alt <= pressed;

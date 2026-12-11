@@ -37,6 +37,7 @@ module m68k_exc_si #(
   input  logic [2:0]  ipl,          // requested interrupt level (pin, active high here)
   input  logic        iack_vec,     // IACK cycle terminated by DTACK: vector number from the bus (vec_num); with VPA the autovector stays
   input  logic        iack_spur,    // IACK cycle terminated by BERR: spurious interrupt, vector 24 (MC68000UM 6.3.2, 6.3.4)
+  input  logic        iack_done,    // end of an IACK cycle, however terminated: clears the pending level 7 edge
   input  logic [7:0]  vec_num,
   /* verilator lint_off UNUSEDSIGNAL */
   input  logic [15:0] psw,          // used: T (15), S (13), I2:0 (10:8)
@@ -71,28 +72,41 @@ module m68k_exc_si #(
   // group 2: at the end of the instruction
   logic trace_l, int_l;
   logic int_req;
-  logic ipl7_q, nmi_pend;   // level 7: pending from the transition to 7 until the recognition
+  // Level 7 (MC68000UM 6.3.2: an interrupt at every change from a lower level to level 7, and by level comparison when
+  // the mask is below 7). As measured on the reference core with pulses and dips of every length from every instant:
+  //  - the edge is detected on the samples of the synchronizer: a sample at 7 (cen2) after a sample not at 7 (ipl_s1);
+  //    one sample below 7 is enough for a new edge;
+  //  - it stays pending (nmi_pend) until the end of the IACK cycle of the level 7 interrupt, not until its dispatch;
+  //  - at the dbi word it counts only if it was pending at the start of the word (nmi_w, loaded at en like ipl_w) and
+  //    the level at the start of the word is still 7: a pulse that ends before the sampling point is lost.
+  logic nmi_pend, nmi_w;
   // IPL synchronizer with ONE stage on phi2 (cen2) + value at the START of the current word (ipl_w, loaded at every en with
   // the ipl_s1 of 4 ticks earlier). The request is sampled at the dbi word (upd_full) with ipl_w: the interrupt is taken at the boundary
   // if the IPL is high at the phi2 tick <= T_start(dbi) - 4. Measured on the reference core: in a BRA loop (dbi = 363) the
   // threshold is 4 ticks before the start of the word; on MOVE.W D1,(A0)+ the dbi word (2FE) lasts 16 ticks because it waits
   // for the write, and an IPL raised 3 ticks before its start is not taken. Sampling at the END of the dbi word with three
   // stages (end - 12) would match only for 8-tick words.
-  logic [2:0] ipl_s1, ipl_w;
+  // Two-equal-samples filter (measured on the reference core with pulses of 2, 4, 6 ticks: a level seen by one sample only
+  // is not taken): ipl_st = the last value seen by two consecutive samples; at the start of a word the level is the pin
+  // now if it equals the sample of the previous cen2, else ipl_st. The sample on the last clock of an IACK cycle is not
+  // taken (ipl_smp; measured with every combination of samples around the end of the IACK).
+  logic [2:0] ipl_s1, ipl_st, ipl_w; logic ipl_eq, ipl_smp;
+  assign ipl_eq  = (ipl == ipl_s1);
+  assign ipl_smp = en_clk2 & ~iack_done;
   always_ff @(posedge clk) begin
-    if (!rst_n) begin ipl_s1 <= 3'd0; ipl_w <= 3'd0; end
+    if (!rst_n) begin ipl_s1 <= 3'd0; ipl_st <= 3'd0; ipl_w <= 3'd0; end
     else begin
-      if (en_clk2) ipl_s1 <= ipl;
-      if (en) ipl_w <= ipl_s1;   // same edge as cen2: takes the previous ipl_s1 (4 ticks before the en)
+      if (ipl_smp) begin ipl_s1 <= ipl; if (ipl_eq) ipl_st <= ipl; end
+      if (en) ipl_w <= ipl_eq ? ipl : ipl_st;   // same edge as cen2: the pair (sample of 4 ticks before, pin now), else the last stable value
     end
   end
-  assign int_req = nmi_pend | (ipl_w > imask);
+  assign int_req = (nmi_w & (ipl_w == 3'd7)) | (ipl_w > imask);
   always_ff @(posedge clk) begin
-    if (!rst_n) begin ipl7_q <= 1'b0; nmi_pend <= 1'b0; end
+    if (!rst_n) begin nmi_pend <= 1'b0; nmi_w <= 1'b0; end
     else begin
-      ipl7_q <= (ipl == 3'd7);
-      if ((ipl == 3'd7) && !ipl7_q) nmi_pend <= 1'b1;
-      else if (int_take && (inl == 3'd7)) nmi_pend <= 1'b0;   // consumed when the level 7 interrupt is taken
+      if (ipl_smp && (ipl == 3'd7) && (ipl_s1 != 3'd7)) nmi_pend <= 1'b1;
+      else if (iack_done && (inl == 3'd7)) nmi_pend <= 1'b0;   // cleared at the end of the IACK of the level 7 interrupt (inl: the level being acknowledged)
+      if (en) nmi_w <= nmi_pend;   // same edge as ipl_w: the pending flag at the start of the word
     end
   end
   // bus/address error routine in progress: from the a0s_sub entry to its final dispatch.
@@ -111,8 +125,6 @@ module m68k_exc_si #(
     else if (en && a0s_sub) g0_busy <= 1'b1;
     else if (en && dispatch && !a0s_sub) g0_busy <= 1'b0;
   end
-  logic int_take;   // dispatch that enters the interrupt routine (consumes nmi_pend if of level 7)
-  assign int_take = en & ~a0s_sub & dispatch & a0_sub & ~trace_l & int_l;
   logic priv;
   // line A and line F arrive REGISTERED from cpu_si, like `illegal` and `priv_ir`, with which they
   // share this same OR: the path ir -> instr_exc -> a0 -> base -> nano ROM starts from flops.
@@ -134,7 +146,16 @@ module m68k_exc_si #(
   assign linea_v = EXT_PRED ? linea : (ir[15:12] == 4'ha);
   assign linef_v = EXT_PRED ? linef : (ir[15:12] == 4'hf);
   logic instr_exc, stopped;
-  assign instr_exc = illegal | linea_v | linef_v | priv;
+  // stop_d: dispatch of the STOP wait (word 327, then 3fd while stopped). There `ir` holds the immediate of the STOP (loaded
+  // by stop1, an I word): it is a datum, and what the decoder says of it (illegal, line A/F, privileged) is not an exception
+  // of the instruction; the processor stops with any immediate (M68000PRM 4, STOP; reference core, all the immediates).
+  // The instruction at those dispatches is STOP itself, privileged: with S = 0 in the SR it has just loaded it takes the
+  // privilege violation (M68000PRM 4, STOP: "If the bit of the immediate data corresponding to the S bit is off, execution
+  // of the instruction will cause a privilege violation"). The SR is loaded at the en of word 327, so its dispatch still
+  // sees the old S (1: STOP in user mode never gets here) and the violation is taken at the first dispatch of 3fd, 16 ticks
+  // later, where the reference core takes it (first push 64 ticks after the fetch of the immediate).
+  logic stop_d; assign stop_d = stopped | stop_w;
+  assign instr_exc = stop_d ? ~s_bit : (illegal | linea_v | linef_v | priv);
   always_comb begin
     a0_sub = 1'b0; a0 = A_TRAP;
     if (dispatch) begin
@@ -158,10 +179,10 @@ module m68k_exc_si #(
   end
   always_ff @(posedge clk) begin
     if (!rst_n) stopped <= 1'b0;
-    else if (en && dispatch) begin
-      if (trace_l | int_l) stopped <= 1'b0;
-      else if (stop_w) stopped <= 1'b1;
-    end
+    // stopped after a dispatch = that dispatch went to the wait word (the STOP branch of a0 above): from word 327 or from 3fd
+    // while stopped, with no trace and no interrupt taken there and S = 1 (S = 0: the privilege violation of the STOP).
+    // It is bit 9 of a0: 1 only in A_STOPW (3fc); A_TRAP, A_TRACE (0e3) and A_INT (1c4) have it 0. No logic of its own.
+    else if (en && dispatch) stopped <= a0[9];
   end
   // vector: exception taken (registered at the entry of the routine) or from the executing instruction
   logic [7:0] tvn_r; logic tvn_use_r;
@@ -222,7 +243,7 @@ module m68k_exc_si #(
           if (upd_full) begin   // dbi: samples the interrupt (IPL at the start of the word) for the next boundary
             tvn_use_r <= 1'b0;
             int_l <= int_req;   // not sticky: at the dispatch that takes it the clear further below prevails
-            if (int_req) inl <= nmi_pend ? 3'd7 : ipl_w;   // NMI: level 7 from the edge on the pin, even if ipl_w lags (sim/tb_m68k_irq.cpp)
+            if (int_req) inl <= ipl_w;   // a level 7 request always has ipl_w = 7
           end
           if (iack_vec) tvn_r <= vec_num;   // vectored interrupt: the number read in the IACK replaces the autovector
           else if (iack_spur) tvn_r <= 8'd24;   // IACK terminated by BERR: spurious interrupt, vector 24
@@ -232,6 +253,7 @@ module m68k_exc_si #(
             else if (int_l)   begin int_l <= 1'b0; tvn_r <= {3'd0, 2'b11, inl}; end   // autovector 24 + level
             // illegal EA in a privileged encoding (46C8-46CF, 46FD-46FF, 087C): illegal wins, vector 4,
             // like the die PLA (ill and priv together).
+            else if (stop_d & ~s_bit) tvn_r <= 8'd8;   // STOP wait: the privilege violation of a STOP with S = 0
             else if (priv & ~illegal) tvn_r <= 8'd8;
             else if (linea)   tvn_r <= 8'd10;
             else if (linef)   tvn_r <= 8'd11;
@@ -240,8 +262,11 @@ module m68k_exc_si #(
           // T sampled at the start of the instruction, i.e. at the a1 dispatch that starts it (MC68000UM 6.3.9), not at the end of the
           // previous instruction: the instruction that sets T is not traced and the one that clears it is. The decision
           // above uses the value sampled at the previous dispatch. At the entry into an exception (trace, interrupt, instruction
-          // exception) the pending is cleared ('0 -> tpend' of trac2); the STOP wait (3fd) is not an exception and samples T.
-          if (dispatch) trace_l <= (trace_l | int_l | instr_exc) ? 1'b0 : t_bit;
+          // exception) the pending is cleared ('0 -> tpend' of trac2). The dispatches of the STOP wait (327, 3fd) start no
+          // instruction and do not sample T: the T loaded by the STOP is not traced (M68000PRM 4, STOP: a trace exception
+          // occurs "if the trace state is on when the STOP instruction begins executing"; reference core: with T = 1 only in
+          // the immediate it stops and waits). With dispatch, a0_sub is trace_l | int_l | instr_exc | stop_d.
+          if (dispatch) trace_l <= a0_sub ? 1'b0 : t_bit;
         end
       end
     end

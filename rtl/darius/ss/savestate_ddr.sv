@@ -6,10 +6,10 @@
 
 //============================================================================
 //  Savestate — ddr_if interface
-//  Portato da ddram.sv di Arcade-TaitoF2 (Martin Donlon).
-//  ddr_if mappa 1:1 sui segnali DDRAM_* MiSTer.
-//  NB: ddr_mux dell'originale RIMOSSO — nel core il mux DDR è fatto a mano (ss_ddr_gate.sv)
-//  nel top (gated su ss_busy). Qui serve solo l'interface ddr_if.
+//  Ported from ddram.sv of Arcade-TaitoF2 (Martin Donlon).
+//  ddr_if maps 1:1 onto the MiSTer DDRAM_* signals.
+//  NB: the original's ddr_mux REMOVED — in the core the DDR mux is done by hand (ss_ddr_gate.sv)
+//  in the top (gated on ss_busy). Only the ddr_if interface is needed here.
 //============================================================================
 
 interface ddr_if;

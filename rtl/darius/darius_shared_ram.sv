@@ -19,10 +19,10 @@
 
 */
 
-// darius_shared_ram — BRAM True Dual-Port con byte enable.
-// Main CPU su Port A, Sub CPU su Port B. Entrambi possono leggere/scrivere
-// simultaneamente senza conflict. Split HI/LO byte RAMs per byte-enable.
-// Base di shared RAM, sprite RAM, FG RAM, FG palette.
+// darius_shared_ram — True Dual-Port BRAM with byte enable.
+// Main CPU on Port A, Sub CPU on Port B. Both can read/write
+// simultaneously without conflict. Split HI/LO byte RAMs for byte-enable.
+// Basis for shared RAM, sprite RAM, FG RAM, FG palette.
 
 module darius_shared_ram
 #(

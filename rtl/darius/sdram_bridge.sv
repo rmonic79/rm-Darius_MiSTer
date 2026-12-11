@@ -19,8 +19,8 @@
 
 */
 
-// sdram_bridge — Bridge e arbitro SDRAM per Darius.
-// Multiplexa 3 client sul controller SDRAM a 4 porte (sdrc_darius, rmSdram):
+// sdram_bridge — SDRAM bridge and arbiter for Darius.
+// Multiplexes 3 clients onto the 4-port SDRAM controller (sdrc_darius, rmSdram):
 //   Port 0: Tile/Sprite/Text ROM reads + ROM download writes
 //   Port 1: Main CPU ROM
 //   Port 2: Sub CPU ROM
@@ -112,9 +112,7 @@ module sdram_bridge (
 	output wire [15:0] sdram_din3,
 	output wire        sdram_wrl3,
 	output wire        sdram_wrh3,
-	output wire        sdram_req3,
-	input             sdram_ack3,
-	input      [15:0] sdram_dout3
+	output wire        sdram_req3
 );
 
 // CPU/Audio ROM ports are read-only
@@ -142,11 +140,9 @@ localparam [23:0] TEXT_BASE   = 24'h0E0000;  // 32KB text ROM
 // --- Download byte-pair assembler ---
 // MRA sends word-pair interleaved: HI byte (even addr), LO byte (odd addr)
 // We assemble into 16-bit words and write to SDRAM
-reg        dl_phase;       // 0=first byte, 1=second byte
 reg  [7:0] dl_hi_byte;    // registered first byte
 reg  [7:0] dl_lo_byte;    // registered second byte
 reg [26:0] dl_addr_save;  // address of first byte (word addr = [26:1])
-reg        dl_word_valid;  // assembled word ready to write
 reg        dl_toggle;      // toggle for SDRAM request
 reg        dl_wait_r;      // waiting for SDRAM to complete write
 reg  [1:0] dl_bank_idx;   // current bank being written (0, 1, 2, 3) — quadruplication

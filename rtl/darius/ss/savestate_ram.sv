@@ -5,47 +5,47 @@
 */
 
 //============================================================================
-//  Savestate — adaptor per le RAM inferite inline
+//  Savestate — adaptor for inline-inferred RAMs
 //
-//  Le RAM servite da questo adaptor sono `reg [7:0] mem[0:N]` con porta CPU separata in
-//  byte (lo/hi). L'adaptor si interpone IN SERIE sulle linee della porta:
-//  in modo normale passa i segnali del gioco; quando il ssbus accede a SS_IDX,
-//  dirotta la porta verso il bus savestate (read/write).
-//  NON aggiunge BRAM.
+//  The RAMs served by this adaptor are `reg [7:0] mem[0:N]` with the CPU port split into
+//  bytes (lo/hi). The adaptor sits IN SERIES on the port lines:
+//  in normal mode it passes the game signals through; when the ssbus accesses SS_IDX,
+//  it redirects the port to the savestate bus (read/write).
+//  It does NOT add BRAM.
 //
-//  Riferimento: ram.sv di Arcade-TaitoF2 (ram_ss_adaptor / m68k_ram_ss_adaptor)
+//  Reference: ram.sv of Arcade-TaitoF2 (ram_ss_adaptor / m68k_ram_ss_adaptor)
 //
-//  Variante "byte-pair" (lo+hi a 16 bit, indirizzo word) per le RAM a 16 bit
-//  del 68K divise nei due byte lo/hi.
+//  "byte-pair" variant (16-bit lo+hi, word address) for the 16-bit RAMs
+//  of the 68K split into the two lo/hi bytes.
 //============================================================================
 
 `timescale 1ns / 1ps
 
-// Adaptor per una coppia di BRAM byte (lo+hi) indirizzate a word.
-// WIDTHAD = bit dell'indirizzo word (es. 15 per 32K word, 12 per 4K word).
-// Espone una porta WR a 16 bit sul ssbus; la lettura usa q (= {q_hi,q_lo}) della BRAM.
+// Adaptor for a pair of byte BRAMs (lo+hi) addressed by word.
+// WIDTHAD = word address bits (e.g. 15 for 32K words, 12 for 4K words).
+// Exposes a 16-bit WR port on the ssbus; the read uses the BRAM's q (= {q_hi,q_lo}).
 //
-// Uso: collegare we_lo/we_hi/addr/wdata del gioco agli _in; gli _out vanno alla BRAM.
-// q_in = dato letto dalla BRAM all'indirizzo addr_out (latenza 1 ck → read_delay).
+// Usage: connect the game's we_lo/we_hi/addr/wdata to the _in ports; the _out ones go to the BRAM.
+// q_in = data read from the BRAM at address addr_out (latency 1 ck → read_delay).
 module ss_ram16_adaptor #(
     parameter WIDTHAD = 15,
     parameter SS_IDX  = -1
 ) (
     input                    clk,
 
-    // lato gioco (in)
+    // game side (in)
     input                    we_lo_in,
     input                    we_hi_in,
     input      [WIDTHAD-1:0] addr_in,
     input      [15:0]        wdata_in,
 
-    // lato BRAM (out)
+    // BRAM side (out)
     output                   we_lo_out,
     output                   we_hi_out,
     output     [WIDTHAD-1:0] addr_out,
     output     [15:0]        wdata_out,
 
-    // dato letto dalla BRAM (q_hi,q_lo) all'indirizzo addr_out
+    // data read from the BRAM (q_hi,q_lo) at address addr_out
     input      [15:0]        q_in,
 
     ssbus_if.slave           ssbus
@@ -81,8 +81,8 @@ end
 endmodule
 
 
-// Adaptor per una singola BRAM a WIDTH bit (es. pal_buf_top 24-bit, ace 16-bit,
-// ram audio 8-bit). Una sola linea wren.
+// Adaptor for a single WIDTH-bit BRAM (e.g. pal_buf_top 24-bit, ace 16-bit,
+// audio ram 8-bit). A single wren line.
 module ss_ram_adaptor #(
     parameter WIDTH   = 8,
     parameter WIDTHAD = 13,

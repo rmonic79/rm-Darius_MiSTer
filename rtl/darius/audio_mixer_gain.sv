@@ -17,23 +17,23 @@
       behaviour without this module. Trace-free removal: drop the instance and
       put the fixed numbers back into the mixer's stage 0b.
 
-    Note: the chips (jt03/jt5205) are NOT touched: the gain is downstream, on
+    Note: the chips are NOT touched: the gain is downstream, on
     the mix coefficient.
 */
 
 module audio_mixer_gain (
-	// selettori OSD, uno per canale (4 bit = 16 livelli)
+	// OSD selectors, one per channel (4 bits = 16 levels)
 	input  wire [3:0] sel_fm0,
 	input  wire [3:0] sel_fm1,
 	input  wire [3:0] sel_p0a, sel_p0b, sel_p0c,   // SSG-A ch A/B/C
 	input  wire [3:0] sel_p1a, sel_p1b, sel_p1c,   // SSG-B ch A/B/C
 	input  wire [3:0] sel_msm,
 
-	// coefficienti di mix scalati. Larghezza dimensionata per default x max
-	// moltiplicatore (200% = x2) SENZA saturare qui: la saturazione avviene
-	// SOLO al clamp finale (stage 3), cosi il rapporto tra i canali resta
-	// identico a qualunque gain -> trasparente. FM max 154*2=308 (9b, uso 15b
-	// margine), PSG max 5284*2=10568 (14b), MSM max 4071*2=8142 (14b).
+	// scaled mix coefficients. Width sized for default x max
+	// multiplier (200% = x2) WITHOUT saturating here: saturation happens
+	// ONLY at the final clamp (stage 3), so the ratio between the channels stays
+	// identical at any gain -> transparent. FM max 154*2=308 (9b, 15b used as
+	// margin), PSG max 5284*2=10568 (14b), MSM max 4071*2=8142 (14b).
 	output wire [15:0] coeff_fm0,
 	output wire [15:0] coeff_fm1,
 	output wire [15:0] coeff_p0a, coeff_p0b, coeff_p0c,
@@ -42,16 +42,16 @@ module audio_mixer_gain (
 );
 
 // =====================================================================
-//  DEFAULT PER CANALE — UNICO PUNTO DA MODIFICARE
-//  Alzare/abbassare qui = riferimento nuovo, tutto il resto scala di conseguenza.
+//  PER-CHANNEL DEFAULT — THE ONLY PLACE TO CHANGE
+//  Raising/lowering here = new reference, everything else scales accordingly.
 // =====================================================================
-// Rapporti FM:PSG:MSM ricavati dall'uscita di MAME (06/11/2026, banco
-// MiSTer_Utility/Audio_Compare, col PSG a 9 bit e la tabella def_vol dall'uscita):
-// sui suoni dove ogni chip suona da solo (f4 FM, f8 PSG, 2a MSM), con l'FM a 616
-// (154 x4) il PSG stava 12.06 dB e l'MSM 5.93 dB sopra MAME rispetto all'FM ->
-// PSG 21136 -> 5275, MSM 16284 -> 8226. Su tutti i 47 suoni del gioco FM, PSG e MSM
-// hanno cosi' lo stesso scarto da MAME (+3.9 dB: solo volume generale).
-// Le % OSD scalano da qui. Il clamp finale (stage 3) fa da limiter sui picchi.
+// FM:PSG:MSM ratios derived from MAME's output (06/11/2026, bench
+// MiSTer_Utility/Audio_Compare, with the 9-bit PSG and the def_vol table from the output):
+// on the sounds where each chip plays alone (f4 FM, f8 PSG, 2a MSM), with the FM at 616
+// (154 x4) the PSG was 12.06 dB and the MSM 5.93 dB above MAME relative to the FM ->
+// PSG 21136 -> 5275, MSM 16284 -> 8226. On all 47 sounds of the game, FM, PSG and MSM
+// thus have the same offset from MAME (+3.9 dB: overall volume only).
+// The OSD % scale from here. The final clamp (stage 3) acts as a limiter on peaks.
 localparam [15:0] DEF_FM0 = 16'd616;     // FM chip 0 (BGM)   154  x4
 localparam [15:0] DEF_FM1 = 16'd616;     // FM chip 1 (BGM)
 localparam [15:0] DEF_P0A = 16'd5275;    // SSG-A ch A
@@ -63,23 +63,23 @@ localparam [15:0] DEF_P1C = 16'd5275;    // SSG-B ch C
 localparam [15:0] DEF_MSM = 16'd8226;    // MSM5205 ADPCM
 
 // =====================================================================
-//  MOLTIPLICATORE RELATIVO — 8.8 fixed, 100% = 256. Tabella COMPLETA a 16
-//  livelli (contemplati tutti, esposti a discrezione dell'OSD).
-//  sel 0 = Default (256 = ×1 esatto -> canale invariato).
+//  RELATIVE MULTIPLIER — 8.8 fixed, 100% = 256. COMPLETE table with 16
+//  levels (all covered, exposed at the OSD's discretion).
+//  sel 0 = Default (256 = exact ×1 -> channel unchanged).
 // =====================================================================
-// Ordine voci CONF_STR (P2O[..]): 0=Default 1=Mute 2=25 3=50 4=75 5=125
-// 6=150 7=200 (%). Relativi al default (256=x1.00). Niente "100%" (= Default).
+// CONF_STR entry order (P2O[..]): 0=Default 1=Mute 2=25 3=50 4=75 5=125
+// 6=150 7=200 (%). Relative to the default (256=x1.00). No "100%" (= Default).
 //
-// scale16 = DEFAULT * mul >> 8. DEF e' COSTANTE (localparam) e i mul sono
-// costanti -> gli 8 risultati per canale sono COSTANTI note a compile-time.
-// Le pre-calcolo con la macro SCALED (valutata dal compilatore in piena
-// larghezza int -> NESSUN troncamento) e faccio un MUX 8:1 di costanti:
-// ZERO DSP (prima 9 moltiplicatori). Nota bug evitato: scrivere
-// `def_v * mul >> 8` inline in Verilog tronca il prodotto a 16b (larghezza =
-// max operandi) -> qui i prodotti sono costanti localparam, calcolati a 32b.
+// scale16 = DEFAULT * mul >> 8. DEF is CONSTANT (localparam) and the muls are
+// constants -> the 8 results per channel are CONSTANTS known at compile time.
+// I precompute them with the SCALED macro (evaluated by the compiler at full
+// int width -> NO truncation) and build an 8:1 MUX of constants:
+// ZERO DSP (previously 9 multipliers). Note, bug avoided: writing
+// `def_v * mul >> 8` inline in Verilog truncates the product to 16b (width =
+// max of the operands) -> here the products are localparam constants, computed at 32b.
 `define SCALED(D,M) (16'(((D) * (M)) >> 8))
 
-// mux 8:1 dei livelli per un canale (D = default costante del canale)
+// 8:1 mux of the levels for one channel (D = the channel's constant default)
 function automatic [15:0] scale_ch;
 	input integer d;
 	input [3:0]   sel;

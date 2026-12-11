@@ -108,7 +108,10 @@ module m68k_bus_fsm (
     output reg         at_s7,      // 1 when st == S7, registered together with st: done_now = at_s7 & cen2 in one LUT
     output reg         retry,      // 1 from the retry termination (S5) to the restart of the cycle: the controller sees no
                                    //   completion (at_s7 stays 0) and drops its BERR flag; the processor is halted meanwhile
-    output wire        rt_wait,    // 1 while the retry waits with the address and data buses released (5.4.2): from the
+    output wire        rt_wait,    // 1 while the retry waits with the address and data buses released (5.4.2)
+    output wire        berr_term,  // this termination is a bus error: BERR sampled one clock before it, or the repeated run of a late BERR
+    output wire        berr_late,  // the run in progress is the repetition of a cycle whose BERR came one clock late
+    output wire        berr_s,     // BERR as sampled at the last phi2
                                    //   termination to S0 of the retried cycle (the phi2 that arms the restart, one clock before AS)
     output wire [2:0]  state_dbg   // current state S0..S7, for debug/verification
 );
@@ -186,8 +189,20 @@ module m68k_bus_fsm (
     // The address error cycle (nostrobe) terminates by itself at the first S5, without DTACK, as measured on the reference core:
     //   a DTACK generator that answers only to cycles with a data strobe (like m68k_cen_dtack) never acknowledges it, and
     //   waiting for DTACK would leave AS low forever.
-    wire term_now = (~dtack_n) | (~berr_n) | nostrobe;
-    wire retry_set = ~berr_n & halt & ~rmw_cyc & ~nostrobe;   // decided with the termination (S5): BERR with HALT, not RMW, not address error
+    // BERR, as measured on the reference core (2026-12-08, every delay of DTACK and of BERR on a read and on a write cycle):
+    //  - BERR is sampled at every phi2 (bq) and acts one clock later; DTACK is taken from the pin at the S5 sample;
+    //  - a cycle terminates on DTACK or on bq; with bq it ends in a bus error (BERR alone, first low at the S5 sample,
+    //    terminates one clock later: MC68000UM 5.1.1 p. 5-4, S9);
+    //  - BERR one clock late (pin low at the S5 sample that terminates on DTACK, bq clear): the cycle ends without a
+    //    completion and runs again at once (the retry path, no HALT needed); that second run ends in a bus error;
+    //  - BERR first low later than that is not seen.
+    reg  bq, late;
+    wire term_now = (~dtack_n) | bq | nostrobe;
+    wire late_now  = ~berr_n & ~bq & ~rmw_cyc & ~nostrobe & ~late;   // at a termination: BERR one clock late
+    wire retry_set = (bq & halt & ~rmw_cyc & ~nostrobe) | late_now;   // decided with the termination (S5): BERR with HALT (retry), or BERR one clock late; not RMW, not address error
+    assign berr_term = ((st == S5) | (st == S11) | (st == S13)) & term_now & (bq | late);
+    assign berr_late = late;
+    assign berr_s    = bq;
     wire term_s5 = (st == S5) & term_now;   // termination decided in S5 (the RMW write half ends through S11/S13: never retried)
     reg  vpa_wait;   // 1 = VPA cycle recognized (at a previous S5), waiting for E
     // VMA: at the S5 tick in which e_cnt goes 3->4 (2 clocks before the rise at 6), with VPA recognized at a
@@ -375,17 +390,21 @@ module m68k_bus_fsm (
 
     // Retry flags: synchronous reset and defined power-up (zero), separate from the state register.
     always @(posedge clk) begin
-        if (!rst_n) begin retry <= 1'b0; rerun <= 1'b0; uds_k <= 1'b0; lds_k <= 1'b0; berr_q <= 1'b0; end
-        else if (phase_tick) begin
+        if (!rst_n) begin retry <= 1'b0; rerun <= 1'b0; uds_k <= 1'b0; lds_k <= 1'b0; berr_q <= 1'b0; bq <= 1'b0; late <= 1'b0; end
+        else begin
+          if (cen2) bq <= ~berr_n;
+          if (phase_tick) begin
             if (st == S2 && !rerun && ~we) begin uds_k <= uds_req & ~nostrobe; lds_k <= lds_req & ~nostrobe; end   // read: strobes of the first run
             if (st == S4 && !rerun && !rw) begin uds_k <= uds_req & ~nostrobe; lds_k <= lds_req & ~nostrobe; end   // write: idem
-            if (term_s5) begin retry <= retry_set; rerun <= 1'b0; berr_q <= ~berr_n; end   // decided with the termination (S5); a retried cycle may be retried again
+            if (term_s5) begin retry <= retry_set; rerun <= 1'b0; berr_q <= bq | late; if (late_now) late <= 1'b1; end   // decided with the termination (S5); a retried cycle may be retried again
             if (st == S7) berr_q <= 1'b0;
+            if (st == S7 && !retry) late <= 1'b0;   // end of the repeated run
             if (st == S7 && !rmw_cyc) begin
                 if (retry) begin
                     if (rerun) retry <= 1'b0;   // restart (S7 -> S2): the next termination decides afresh
                     else rerun <= rerun_ok;     // HALT negated and bus free: arm the restart one phi2 later
                 end else rerun <= 1'b0;
+          end
             end
         end
     end

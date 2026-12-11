@@ -15,12 +15,12 @@ derive_clock_uncertainty
 # core specific constraints
 
 # ============================================================
-# Multicycle SOLO sulle istanze chip cen-paced (schema BoogieWings:
-# "NO multicycle globale"). Il resto di darius_audio_z80 (adapter DDR3,
-# req/ack, ce_cnt, mixer, adaptor savestate) gira su clk PURO a 48MHz
-# = single-cycle: la STA deve vederlo e il fitter deve chiuderlo.
-# Budget (02/11, clk 48 MHz): Z80/YM a 4 MHz fisso (z80_clk_sel = 0 in Template.sv)
-# = ce ogni 12 clk -> 12/11. Se si esponesse l'opzione 8 MHz (ce_div 6) andrebbe 6/5.
+# Multicycle ONLY on the cen-paced chip instances (BoogieWings scheme:
+# "NO global multicycle"). The rest of darius_audio_z80 (DDR3 adapter,
+# req/ack, ce_cnt, mixer, savestate adaptor) runs on the PLAIN clk at 48MHz
+# = single-cycle: the STA must see it and the fitter must close it.
+# Budget (02/11, clk 48 MHz): Z80/YM at a fixed 4 MHz (z80_clk_sel = 0 in Template.sv)
+# = ce every 12 clk -> 12/11. If the 8 MHz option (ce_div 6) were exposed it would need 6/5.
 # ============================================================
 set_multicycle_path -setup -from [get_registers {*z80_audio*}] -to [get_registers {*z80_audio*}] 12
 set_multicycle_path -hold  -from [get_registers {*z80_audio*}] -to [get_registers {*z80_audio*}] 11

@@ -7,15 +7,15 @@
 //============================================================================
 //  Savestate — core bus (ssbus)
 //
-//  Portato dal sistema savestate di Martin Donlon (wickerwaka) Arcade-TaitoF2.
-//  Riferimento: savestates.sv di Arcade-TaitoF2 (Martin Donlon)
+//  Ported from the savestate system of Martin Donlon (wickerwaka) Arcade-TaitoF2.
+//  Reference: savestates.sv of Arcade-TaitoF2 (Martin Donlon)
 //
-//  ssbus_if  : bus a interfaccia. Ogni modulo statefull = slave con SS_IDX univoco.
-//  ssbus_mux : multiplexa N slave verso 1 master (il save_state_data).
-//  auto_save_adaptor : wrappa un registro/segnale di N bit, lo espone sul bus.
+//  ssbus_if  : interface bus. Each stateful module = slave with a unique SS_IDX.
+//  ssbus_mux : multiplexes N slaves to 1 master (the save_state_data).
+//  auto_save_adaptor : wraps an N-bit register/signal and exposes it on the bus.
 //
-//  NB: gli adaptor NON aggiungono BRAM (sono MUX/registri di servizio): cruciale
-//  col pool M10K all'83%.
+//  NB: the adaptors do NOT add BRAM (they are MUXes/service registers): crucial
+//  with the M10K pool at 83%.
 //============================================================================
 
 `timescale 1ns / 1ps
@@ -30,12 +30,12 @@ interface ssbus_if();
     logic [63:0] data_out;
     logic        ack;
 
-    // true quando il bus sta accedendo a QUESTO slave (read o write, non query)
+    // true when the bus is accessing THIS slave (read or write, not query)
     function logic access(int idx);
         return (select == idx[7:0]) & ~query & (read | write);
     endfunction
 
-    // in fase query: lo slave dichiara quante parole ha (count) e la width
+    // in the query phase: the slave declares how many words it has (count) and the width
     task setup(int idx, input [31:0] count, int width);
         ack <= 0;
         if (select == idx[7:0]) begin
@@ -75,8 +75,8 @@ interface ssbus_if();
 endinterface
 
 
-// Multiplexa COUNT slave verso un master. Combinatorio per i segnali del bus,
-// registrato per ack/data_out (OR di tutti gli ack).
+// Multiplexes COUNT slaves to one master. Combinational for the bus signals,
+// registered for ack/data_out (OR of all the acks).
 module ssbus_mux #(parameter COUNT = 4)(
     input clk,
     ssbus_if.master masters[COUNT],
@@ -119,13 +119,13 @@ end
 endmodule
 
 
-// Wrappa un registro/segnale di N bit, esponendolo sul ssbus in parole da 16 bit.
-// save: il master legge tutte le parole. load: le riscrive e alza bits_wr (pulse)
-// quando ha finito, così il modulo target ricarica bits_out.
-// Base DDR3 per i 4 slot savestate (2MB/slot). Deve coincidere con la base dichiarata
-// nel CONF_STR "SS<base>:<size>" (in Darius "SS3E000000:200000", Template.sv). Gli slot SS
-// vanno in una zona ALTA della DDR3: 0x3E000000 = come Taito F2.
-// (lo stato reale è ~150KB << 2MB/slot).
+// Wraps an N-bit register/signal, exposing it on the ssbus in 16-bit words.
+// save: the master reads all the words. load: it rewrites them and raises bits_wr (pulse)
+// when done, so the target module reloads bits_out.
+// DDR3 base for the 4 savestate slots (2MB/slot). Must match the base declared
+// in the CONF_STR "SS<base>:<size>" (in Darius "SS3E000000:200000", Template.sv). The SS slots
+// go in a HIGH area of the DDR3: 0x3E000000 = same as Taito F2.
+// (the actual state is ~150KB << 2MB/slot).
 `ifndef SS_DDR_BASE_DEF
 `ifdef VERILATOR
 `define SS_DDR_BASE_DEF 32'h00000000
@@ -134,9 +134,9 @@ endmodule
 `endif
 `endif
 
-// Master del savestate: pilota memory_stream verso DDR per lo slot `index`.
-// COUNT = numero di slave ssbus (deve combaciare con ssbus_mux #(.COUNT) nel top),
-// altrimenti memory_stream interroga chunk inesistenti pagando timeout query inutili.
+// Savestate master: drives memory_stream to DDR for slot `index`.
+// COUNT = number of ssbus slaves (must match ssbus_mux #(.COUNT) in the top),
+// otherwise memory_stream queries nonexistent chunks, paying useless query timeouts.
 module save_state_data #(parameter COUNT = 16)(
     input clk,
     input reset,
@@ -145,31 +145,31 @@ module save_state_data #(parameter COUNT = 16)(
 
     input        read_start,
     input        write_start,
-    input  [3:0] index,   // Darius: 16 slot (delta vs BW 4 slot)
+    input  [3:0] index,   // Darius: 16 slots (delta vs BW 4 slots)
     output       busy,
-    output       slot_empty,   // [FIX slot vuoto] load su sotto-slot mai scritto
+    output       slot_empty,   // [FIX empty slot] load on a never-written sub-slot
 
     ssbus_if.master ssbus
 );
 
-// [16-SLOT] Il firmware Main gestisce SOLO 4 slot da ss_size: process_ss
-// (user_io.cpp) polla ogni ~1s i change-counter a base+i*ss_size (i=0..3),
-// scrive .ss1-.ss4 quando cambiano e al boot ricarica i file in DDR.
-// Per 16 slot persistenti con Main stock: 4 sotto-slot per regione.
-// Layout regione (2MB):
-//   +0x00           : header regione Main-facing {size_words[63:32], cnt[31:0]}
-//   +0x10 + k*0x70000: sotto-slot k=0..3 (immagine memory_stream autonoma,
-//                      header proprio + stato ~150KB << 448KB)
-// Save slot N: memory_stream scrive il sotto-slot; poi il mini-FSM sotto
-// aggiorna l'header regione (cnt+1, size=0x70002 words = payload impacchettato
-// da +8 a fine sotto-slot 3) -> il Main scrive il file con TUTTI e 4 i
-// sotto-slot dentro. Load: lettura diretta del sotto-slot (i file sono gia'
-// in DDR dal boot). Rimozione 16-slot: start_addr = base + index*0x200000.
+// [16-SLOT] The Main firmware handles ONLY 4 slots of ss_size: process_ss
+// (user_io.cpp) polls every ~1s the change-counters at base+i*ss_size (i=0..3),
+// writes .ss1-.ss4 when they change and at boot reloads the files into DDR.
+// For 16 persistent slots with stock Main: 4 sub-slots per region.
+// Region layout (2MB):
+//   +0x00           : Main-facing region header {size_words[63:32], cnt[31:0]}
+//   +0x10 + k*0x70000: sub-slot k=0..3 (self-contained memory_stream image,
+//                      own header + state ~150KB << 448KB)
+// Save slot N: memory_stream writes the sub-slot; then the mini-FSM below
+// updates the region header (cnt+1, size=0x70002 words = packed payload
+// from +8 to the end of sub-slot 3) -> the Main writes the file with ALL 4
+// sub-slots inside. Load: direct read of the sub-slot (the files are already
+// in DDR since boot). 16-slot removal: start_addr = base + index*0x200000.
 wire [31:0] region_base = `SS_DDR_BASE_DEF + ({30'd0, index[3:2]} * 32'h00200000);
 wire [31:0] sub_addr    = region_base + 32'h00000010 + ({30'd0, index[1:0]} * 32'h00070000);
 
-// ddr interno per memory_stream; mux sotto verso il ddr reale (mai attivi
-// insieme: il FSM header parte solo a stream concluso, busy resta alto).
+// internal ddr for memory_stream; mux below to the real ddr (never active
+// together: the header FSM starts only once the stream is finished, busy stays high).
 ddr_if ms_ddr();
 wire ms_busy;
 
@@ -223,7 +223,7 @@ always @(posedge clk) begin
     end
 end
 
-// mux verso il ddr reale
+// mux to the real ddr
 assign ddr.acquire    = hdr_active ? h_acquire : ms_ddr.acquire;
 assign ddr.addr       = hdr_active ? h_addr    : ms_ddr.addr;
 assign ddr.wdata      = hdr_active ? h_wdata   : ms_ddr.wdata;
@@ -259,7 +259,7 @@ memory_stream #(.COUNT(COUNT)) memory_stream (
     .chunk_select(ssbus.select),
     .chunk_address(ssbus.addr),
     .query_req(ssbus.query),
-    .slot_empty(slot_empty)   // [FIX slot vuoto]
+    .slot_empty(slot_empty)   // [FIX empty slot]
 );
 
 endmodule

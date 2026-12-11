@@ -98,9 +98,9 @@ always @(posedge clk) begin
 			reg granted;
 			granted = 0;
 			for (i = 0; i < 3 && !granted; i = i + 1) begin
-				// 03/11: somma a 3 bit. A 2 bit next_prio = 2 piu' i = 2 dava 0 invece di 1: con l'ultimo turno al pannello 1
-				// il pannello 1 non veniva mai controllato finche' non chiedeva un altro pannello (scena wireframe dell'attract:
-				// i pannelli laterali quasi vuoti finiscono presto, il centrale restava fermo e la riga non finiva).
+				// 03/11: 3-bit sum. With 2 bits, next_prio = 2 plus i = 2 gave 0 instead of 1: with the last turn on panel 1
+				// panel 1 was never checked until another panel made a request (attract-mode wireframe scene:
+				// the nearly empty side panels finish early, the central one stayed stalled and the line never finished).
 				sum3  = {1'b0, next_prio} + i[2:0];
 				check = (sum3 >= 3'd3) ? 2'(sum3 - 3'd3) : sum3[1:0];
 				if (pending[check]) begin

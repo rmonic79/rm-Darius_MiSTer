@@ -173,7 +173,7 @@ module m68k_cpu_si #(
     .pc_rel((ird[5:3] == 3'b111) & (ird[2:1] == 2'b01)), .byte_acc(byte_acc), .dtack_n(dtack_n), .vpa_n(vpa_n), .berr_n(berr_n), .data_in(data_in), 
     .e_cnt(e_cnt), .halt_n(halt_n), .g0_busy(g0_busy), .br_n(br_n), .bgack_n(bgack_n), .bg_n(bg_n), .bus_tri(bus_tri), .halted_n(halted_n), 
     .as_n(as_n), .uds_n(uds_n), .lds_n(lds_n), .rw(rw), .vma_n(vma_n), .data_out(data_out), .data_oe(data_oe), .fc(fc), .addr_ld_o(addr_ld_o), .ph(ph), 
-    .req(req), .edb(edb), .iack_vec(iack_vec), .iack_spur(iack_spur), .iack_acc(iack_acc), .edb_valid(edb_valid), .bus_active(bus_active), .stall(stall), .ssw_rw(ssw_rw), 
+    .req(req), .edb(edb), .iack_vec(iack_vec), .iack_spur(iack_spur), .iack_done(iack_done), .iack_acc(iack_acc), .edb_valid(edb_valid), .bus_active(bus_active), .stall(stall), .ssw_rw(ssw_rw), 
     .ssw_fc(ssw_fc), .berr_ev(berr_ev), .aerr_ev(aerr_ev), .c_ft_q(c_ft_q), .en_rf(en_rf), .dfault());
   end else begin : g_flat
   m68k_bus_sec u_bus (.dec(dec), .g(g_sel[11:0]), .gq(gq_sel), .gd(gd_sel),
@@ -191,7 +191,7 @@ module m68k_cpu_si #(
     .dtack_n(dtack_n), .vpa_n(vpa_n), .berr_n(berr_n), .data_in(data_in), .e_cnt(e_cnt),
     .halt_n(halt_n), .g0_busy(g0_busy), .br_n(br_n), .bgack_n(bgack_n), .bg_n(bg_n), .bus_tri(bus_tri), .halted_n(halted_n),
     .as_n(as_n), .uds_n(uds_n), .lds_n(lds_n), .rw(rw), .vma_n(vma_n), .data_out(data_out), .data_oe(data_oe), .fc(fc), .addr_ld_o(addr_ld_o),
-    .en(en), .ph(ph), .req(req), .edb(edb), .iack_vec(iack_vec), .iack_spur(iack_spur), .iack_acc(iack_acc), .edb_valid(edb_valid), .bus_active(bus_active), .stall(stall), .ssw_rw(ssw_rw), .ssw_fc(ssw_fc), .berr_ev(berr_ev), .aerr_ev(aerr_ev), .c_ft_q(c_ft_q), .en_rf(en_rf), .dfault());
+    .en(en), .ph(ph), .req(req), .edb(edb), .iack_vec(iack_vec), .iack_spur(iack_spur), .iack_done(iack_done), .iack_acc(iack_acc), .edb_valid(edb_valid), .bus_active(bus_active), .stall(stall), .ssw_rw(ssw_rw), .ssw_fc(ssw_fc), .berr_ev(berr_ev), .aerr_ev(aerr_ev), .c_ft_q(c_ft_q), .en_rf(en_rf), .dfault());
   end endgenerate
   // bus-side registers
   // AU (DB not driven = keeps the current value)
@@ -244,9 +244,9 @@ module m68k_cpu_si #(
 `endif
   m68k_exc_si u_exc (.clk(clk), .rst_n(rst_n), .en(en), .en_clk2(cen2), .upd_full(upd_full), .upd_part(upd_part), .dispatch(dispatch),
     .rst_req(1'b0), .berr_ev(berr_ev), .aerr_ev(aerr_ev), .ipl(ipl), .psw(psw), .illegal(illegal), .priv_ir(priv_ir), .linea(linea_q), .linef(linef_q), .ir(ir), .ird(ird), .ld_ird(ld_ird_c), .stop_w(upc_is327), .g0_busy(g0_busy), .tvn_use(tvn_use),
-    .iack_vec(iack_vec), .iack_spur(iack_spur), .vec_num(data_in[7:0]),
+    .iack_vec(iack_vec), .iack_spur(iack_spur), .iack_done(iack_done), .vec_num(data_in[7:0]),
     .a0s_sub(a0s_sub), .a0s(a0s), .a0_sub(a0_sub), .a0(a0), .tvn(tvn), .inl(inl));
-  logic ftu_latched; logic iack_vec, iack_spur, iack_acc; logic sup_nx_en;   // sup_nx_en: the en branch of sup_next (m68k_psw_si)
+  logic ftu_latched; logic iack_vec, iack_spur, iack_done, iack_acc; logic sup_nx_en;   // sup_nx_en: the en branch of sup_next (m68k_psw_si)
   // ftu<-ab: the FTU lies in the L section; with ABL not driven it equals ABD through the coupler (stiw3 "alu -> ab -> ftu": the ALU
   // drives ABD). Without that fallback the FTU would load 0, and for example ORI #imm,SR would clear the PSW.
   m68k_ftu_si #(.IMP_REG(1'b1)) u_ftu (.clk(clk), .rst_n(rst_n), .en(en), .dec(dec), .ird(ird), .ir(ir), .irc(irc), .psw(psw), .ssw({ird[15:5], ssw_rw, tvn_use, ssw_fc}), .ab_l(ab_ld), .edb(edb), .tvn(tvn), .inl(inl), .ftu_q(ftu_q), .ftu_latched(ftu_latched));
@@ -418,6 +418,7 @@ module m68k_busdp_si (
   output logic [15:0] edb,
   output logic iack_vec,
   output logic iack_spur,
+  output logic iack_done,
   output logic iack_acc,
   output logic edb_valid,
   output logic bus_active,
@@ -446,5 +447,5 @@ module m68k_busdp_si (
     .dtack_n(dtack_n), .vpa_n(vpa_n), .berr_n(berr_n), .data_in(data_in), .e_cnt(e_cnt),
     .halt_n(halt_n), .g0_busy(g0_busy), .br_n(br_n), .bgack_n(bgack_n), .bg_n(bg_n), .bus_tri(bus_tri), .halted_n(halted_n),
     .as_n(as_n), .uds_n(uds_n), .lds_n(lds_n), .rw(rw), .vma_n(vma_n), .data_out(data_out), .data_oe(data_oe), .fc(fc), .addr_ld_o(addr_ld_o),
-    .en(en), .ph(ph), .req(req), .edb(edb), .iack_vec(iack_vec), .iack_spur(iack_spur), .iack_acc(iack_acc), .edb_valid(edb_valid), .bus_active(bus_active), .stall(stall), .ssw_rw(ssw_rw), .ssw_fc(ssw_fc), .berr_ev(berr_ev), .aerr_ev(aerr_ev), .c_ft_q(c_ft_q), .en_rf(en_rf), .dfault(dfault));
+    .en(en), .ph(ph), .req(req), .edb(edb), .iack_vec(iack_vec), .iack_spur(iack_spur), .iack_done(iack_done), .iack_acc(iack_acc), .edb_valid(edb_valid), .bus_active(bus_active), .stall(stall), .ssw_rw(ssw_rw), .ssw_fc(ssw_fc), .berr_ev(berr_ev), .aerr_ev(aerr_ev), .c_ft_q(c_ft_q), .en_rf(en_rf), .dfault(dfault));
 endmodule

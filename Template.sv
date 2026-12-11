@@ -142,11 +142,11 @@ assign ADC_BUS  = 'Z;
 assign USER_OUT = '1;
 assign {UART_RTS, UART_TXD, UART_DTR} = 0;
 assign {SD_SCK, SD_MOSI, SD_CS} = 'Z;
-// DDR3: ROM audio Z80 A/B (adapter dentro darius_audio_z80, clock unico 48MHz)
+// DDR3: audio Z80 ROM A/B (adapter inside darius_audio_z80, single 48MHz clock)
 assign DDRAM_CLK = clk_sys;
 
 assign VGA_SL = 0;
-assign VGA_F1 = video_field;   // CRT Shrink interlacciato (status[34]); 0 in ogni altro caso
+assign VGA_F1 = video_field;   // CRT Shrink interlaced (status[34]); 0 in every other case
 assign VGA_SCALER  = 0;
 assign VGA_DISABLE = 0;
 // Pause: toggle on rising edge of joy[12] (standard MiSTer pause bit)
@@ -162,14 +162,14 @@ always @(posedge clk_sys) begin
 			pause_toggle <= ~pause_toggle;
 	end
 end
-wire pause_req = pause_toggle;  // solo pad joy[12] (OSD Pause rimosso: bit 17 libero per mixer)
+wire pause_req = pause_toggle;  // pad joy[12] only (OSD Pause removed: bit 17 free for the mixer)
 
-// === Pausa frame-safe (pattern BoogieWings/F2 obj_paused) ===
-// La pausa REALE cambia SOLO al rising edge di VBlank: MAI intraframe, su
-// nessun chip (68k halt, Z80/YM/MSM cen). Evita race a metà bus-cycle /
-// scanline e i freeze storici da pausa. ss_pause (Fase 3 savestate) si
-// aggancerà qui: salita frame-aligned, mantenimento continuo durante SS.
-wire ss_pause;          // dal sistema savestate (ss_m68k2 nel game top)
+// === Frame-safe pause (BoogieWings/F2 obj_paused pattern) ===
+// The REAL pause changes ONLY on the rising edge of VBlank: NEVER intra-frame, on
+// any chip (68k halt, Z80/YM/MSM cen). Avoids races in the middle of a bus cycle /
+// scanline and the historical pause freezes. ss_pause (savestate Phase 3) will
+// hook in here: frame-aligned rise, held continuously during SS.
+wire ss_pause;          // from the savestate system (ss_m68k2 in the game top)
 reg  vbl_ps_d;
 reg  paused_safe;
 always @(posedge clk_sys) begin
@@ -179,13 +179,13 @@ always @(posedge clk_sys) begin
 	end else begin
 		vbl_ps_d <= VBlank;
 		if (ss_pause & paused_safe)
-			paused_safe <= 1'b1;                 // mantieni per tutta la durata del SS
+			paused_safe <= 1'b1;                 // hold for the whole duration of the SS
 		else if (VBlank & ~vbl_ps_d)
-			paused_safe <= pause_req | ss_pause; // salita/discesa solo a confine frame
+			paused_safe <= pause_req | ss_pause; // rise/fall only at a frame boundary
 	end
 end
 wire pause = paused_safe;
-assign HDMI_FREEZE = 1'b0;  // overlay pause renderizzato real-time, no freeze scaler
+assign HDMI_FREEZE = 1'b0;  // pause overlay rendered in real time, no scaler freeze
 assign HDMI_BLACKOUT = 0;
 assign HDMI_BOB_DEINT = 0;
 
@@ -204,10 +204,6 @@ assign BUTTONS = 0;
 wire [1:0] ar = status[122:121];
 
 // OSD layer offsets: 6-bit signed 2's complement, default 0 on reset
-wire signed [9:0] osd_l0_xoff  = {{4{status[43]}}, status[43:38]};
-wire signed [9:0] osd_l0_yoff  = {{4{status[49]}}, status[49:44]};
-wire signed [9:0] osd_l1_xoff  = {{4{status[55]}}, status[55:50]};
-wire signed [9:0] osd_l1_yoff  = {{4{status[61]}}, status[61:56]};
 wire signed [9:0] osd_spr_xoff = {{4{status[67]}}, status[67:62]};
 wire signed [9:0] osd_spr_yoff = {{4{status[73]}}, status[73:68]};
 wire signed [9:0] osd_fg_xoff  = {{4{status[79]}}, status[79:74]};
@@ -257,7 +253,6 @@ localparam CONF_STR = {
 	"V,v",`BUILD_DATE
 };
 
-wire forced_scandoubler;
 wire  [1:0] buttons;
 wire [127:0] status;
 wire [10:0] ps2_key;
@@ -277,10 +272,10 @@ hps_io #(.CONF_STR(CONF_STR), .WIDE(1)) hps_io
 	.HPS_BUS(HPS_BUS),
 	.EXT_BUS(),
 	.gamma_bus(),
-	.forced_scandoubler(forced_scandoubler),
+	.forced_scandoubler(),
 	.buttons(buttons),
 	.status(status),
-	.status_menumask({14'd0, ~status[86], 1'b0}),  // H1 (CRT Adjust) visibile solo se On
+	.status_menumask({14'd0, ~status[86], 1'b0}),  // H1 (CRT Adjust) visible only when On
 	.ps2_key(ps2_key),
 	.joystick_0(joy0),
 	.joystick_1(joy1),
@@ -334,7 +329,7 @@ always @(posedge clk_sys)
 
 wire clk_sys;
 wire pll_locked;
-wire clk_sdram;   // 48 MHz sfasato 10417 ps (180 gradi): clock verso la SDRAM
+wire clk_sdram;   // 48 MHz shifted by 10417 ps (180 degrees): clock toward the SDRAM
 pll pll
 (
 	.refclk(CLK_50M),
@@ -363,24 +358,24 @@ wire [24:1] sd_addr0, sd_addr1, sd_addr2, sd_addr3;
 wire [15:0] sd_din0, sd_din1, sd_din2, sd_din3;
 wire        sd_wrl0, sd_wrh0, sd_wrl1, sd_wrh1, sd_wrl2, sd_wrh2, sd_wrl3, sd_wrh3;
 wire        sd_req0, sd_req1, sd_req2, sd_req3;
-wire        sd_ack0, sd_ack1, sd_ack2, sd_ack3;
-wire [15:0] sd_dout0, sd_dout1, sd_dout2, sd_dout3;
+wire        sd_ack0, sd_ack1, sd_ack2;
+wire [15:0] sd_dout0, sd_dout1, sd_dout2;
 wire        sdram_ready;
-// GFX ROM: una porta per cliente (pannelli sinistro/centrale/destro, sprite), senza arbitro (02/11)
+// GFX ROM: one port per client (left/center/right panels, sprites), no arbiter (02/11)
 wire   [3:0] gfx_req, gfx_valid;
 wire  [95:0] gfx_addr;
 wire [127:0] gfx_data;
 
-// 03/11: clk_sys a 48 MHz. clk_sdram dalla PLL sfasato di mezzo periodo (10417 ps): SDRAM_CLK sale a meta' della
-// finestra di comandi e indirizzi (con fase 0, build del 02/11, saliva insieme a loro e la RAM leggeva comandi a caso).
-// TCKO e TSU/TH MISURATI sui piedini della build 03/11 18:14 (quartus_sta, report_datasheet, rispetto a FPGA_CLK2_50):
-// SDRAM_CLK sale 24281 (lento) / 17226 (veloce) ps -> TCKO = meno 10417 della discesa di clk; SDRAM_DQ setup
-// -5743 / -2384, hold 8036 / 3934. Cattura al mezzo periodo 5 (discesa, 52083 ps dopo il READ): margini 6,7 ns e
-// 4,2 ns; il mezzo periodo 4 dei valori stimati prima cadeva prima del dato valido. CMD_STAGE 0: a 48 la logica
-// davanti ai piedini sta in un ciclo. AGE_MAX 32: lo stesso tempo (0,67 us) dei 64 cicli a 96.
-// 02/11: UN chip, colonna 9 bit: gira su ogni scheda (32, 64, 128 MB; sulla 128 MB usa U1). tRRD, tWR, tMRD di due
-// clock (41666 ps = 2 periodi): la 32 MB puo' montare il W9825G6KH (datasheet Rev. A04: 2 tCK). INIT_REFS 8: lo
-// stesso chip vuole otto AUTO REFRESH all'accensione (Rev. A04, 7.1 p.7), gli Alliance almeno due.
+// 03/11: clk_sys at 48 MHz. clk_sdram from the PLL, shifted by half a period (10417 ps): SDRAM_CLK rises in the middle of the
+// command and address window (with phase 0, build of 02/11, it rose together with them and the RAM read random commands).
+// TCKO and TSU/TH MEASURED on the pins of the 03/11 18:14 build (quartus_sta, report_datasheet, relative to FPGA_CLK2_50):
+// SDRAM_CLK rises at 24281 (slow) / 17226 (fast) ps -> TCKO = these minus the 10417 of the clk falling edge; SDRAM_DQ setup
+// -5743 / -2384, hold 8036 / 3934. Capture at half-period 5 (falling edge, 52083 ps after the READ): margins 6.7 ns and
+// 4.2 ns; half-period 4 of the previously estimated values fell before the data was valid. CMD_STAGE 0: at 48 the logic
+// in front of the pins fits in one cycle. AGE_MAX 32: the same time (0.67 us) as the 64 cycles at 96.
+// 02/11: ONE chip, 9-bit column: runs on every board (32, 64, 128 MB; on the 128 MB one it uses U1). tRRD, tWR, tMRD of two
+// clocks (41666 ps = 2 periods): the 32 MB board may carry the W9825G6KH (datasheet Rev. A04: 2 tCK). INIT_REFS 8: that
+// same chip wants eight AUTO REFRESH at power-up (Rev. A04, 7.1 p.7), the Alliance parts at least two.
 sdrc_darius #(.CLK_KHZ(48000), .TCKO_SLOW_PS(13864), .TCKO_FAST_PS(6809), .CMD_STAGE(0), .AGE_MAX(32),
               .TSU_SLOW_PS(-5743), .TH_SLOW_PS(8036), .TSU_FAST_PS(-2384), .TH_FAST_PS(3934),
               .N_CHIPS(1), .COL_BITS(9), .T_RRD_PS(41666), .T_WR_PS(41666), .T_MRD_PS(41666), .INIT_REFS(8)) sdram_ctrl
@@ -400,7 +395,7 @@ sdrc_darius #(.CLK_KHZ(48000), .TCKO_SLOW_PS(13864), .TCKO_FAST_PS(6809), .CMD_S
 
 	.init(~pll_locked),
 	.clk(clk_sys),
-	.prio_mode(2'd0),   // RR Equal fisso (non esposto in OSD; bit 34-35 liberi per mixer)
+	.prio_mode(2'd0),   // RR Equal fixed (not exposed in the OSD; bits 34-35 free for the mixer)
 	.ready(sdram_ready),
 
 	.addr0(sd_addr0), .wrl0(sd_wrl0), .wrh0(sd_wrh0),
@@ -413,7 +408,7 @@ sdrc_darius #(.CLK_KHZ(48000), .TCKO_SLOW_PS(13864), .TCKO_FAST_PS(6809), .CMD_S
 	.din2(sd_din2), .dout2(sd_dout2), .req2(sd_req2), .ack2(sd_ack2),
 
 	.addr3(sd_addr3), .wrl3(sd_wrl3), .wrh3(sd_wrh3),
-	.din3(sd_din3), .dout3(sd_dout3), .req3(sd_req3), .ack3(sd_ack3),
+	.din3(sd_din3), .dout3(), .req3(sd_req3), .ack3(),
 
 	.gfx_req(gfx_req), .gfx_addr(gfx_addr), .gfx_data(gfx_data), .gfx_valid(gfx_valid)
 );
@@ -502,17 +497,17 @@ sdram_bridge bridge
 
 	.sdram_addr3(sd_addr3), .sdram_din3(sd_din3),
 	.sdram_wrl3(sd_wrl3), .sdram_wrh3(sd_wrh3),
-	.sdram_req3(sd_req3), .sdram_ack3(sd_ack3), .sdram_dout3(sd_dout3)
+	.sdram_req3(sd_req3)
 );
 
 ///////////////////////   GAME   ///////////////////////////////
 
 wire [9:0]  render_x;
 wire [8:0]  render_y;
-wire [8:0]  render_y_next;   // CRT Shrink: riga sorgente da preparare per la riga dopo (ai renderer)
-wire [8:0]  render_y_first;  // CRT Shrink interlacciato: prima riga del quadro dopo (0 senza interlacciato)
-wire        video_field;     // CRT Shrink interlacciato: campo (VGA_F1)
-wire [8:0]  render_y_nat;    // riga naturale: IRQ4 e savestate (mai compressa)
+wire [8:0]  render_y_next;   // CRT Shrink: source line to prepare for the next line (to the renderers)
+wire [8:0]  render_y_first;  // CRT Shrink interlaced: first line of the next frame (0 without interlace)
+wire        video_field;     // CRT Shrink interlaced: field (VGA_F1)
+wire [8:0]  render_y_nat;    // natural line: IRQ4 and savestate (never compressed)
 wire [23:0] tile_rgb;
 wire [1:0]  tile_prio;
 wire        tile_opaque;
@@ -521,8 +516,6 @@ wire [1:0]  game_sprite_prio;
 wire        game_sprite_opaque;
 wire [23:0] game_fg_rgb;
 wire        game_fg_opaque;
-wire [15:0] map_xscroll_l0, map_xscroll_l1;
-wire [15:0] map_yscroll_l0, map_yscroll_l1;
 wire [9:0]  ship_x;
 wire        ship_commit;
 
@@ -531,9 +524,9 @@ darius_dual68k_top game
 	.clk(clk_sys),
 	.reset(reset),
 	.pause(pause),
-	.clk_sel(3'd0),      // Main CPU 8MHz (default originale; non esposto in OSD -> bit 20-22 liberi)
-	.sub_clk_sel(3'd0),  // Sub CPU 8MHz  (default originale; bit 23-25 liberi)
-	.z80_clk_sel(2'd0),  // Z80 4MHz      (default originale; bit 36-37 liberi)
+	.clk_sel(3'd0),      // Main CPU 8MHz (original default; not exposed in the OSD -> bits 20-22 free)
+	.sub_clk_sel(3'd0),  // Sub CPU 8MHz  (original default; bits 23-25 free)
+	.z80_clk_sel(2'd0),  // Z80 4MHz      (original default; bits 36-37 free)
 	.p1_input(p1_input),
 	.p2_input(p2_input),
 	.system_input(system_input),
@@ -568,8 +561,8 @@ darius_dual68k_top game
 	.render_y(render_y),
 	.render_y_next(render_y_next),
 	.render_y_first(render_y_first),
-	.spr_snap(status[29:28]),   // CRT Shrink: Y degli sprite alla griglia della finestra (1/2, 1/4; 1/3 e Off niente),
-	                            // anche interlacciato: il campo pari mostra sempre le righe pari dello sprite, il dispari le dispari
+	.spr_snap(status[29:28]),   // CRT Shrink: sprite Y snapped to the window grid (1/2, 1/4; nothing for 1/3 and Off),
+	                            // interlaced too: the even field always shows the even lines of the sprite, the odd field the odd ones
 	.render_y_nat(render_y_nat),
 	.tile_rgb(tile_rgb),
 	.tile_prio(tile_prio),
@@ -583,15 +576,13 @@ darius_dual68k_top game
 	.fg_opaque(game_fg_opaque),
 
 	// Scroll/debug
-	.xscroll_l0(map_xscroll_l0),
-	.xscroll_l1(map_xscroll_l1),
-	.yscroll_l0(map_yscroll_l0),
-	.yscroll_l1(map_yscroll_l1),
+	.xscroll_l0(),
+	.xscroll_l1(),
+	.yscroll_l0(),
+	.yscroll_l1(),
 	.ctrl_l0(),
 	.ctrl_l1(),
 	// OSD layer offsets
-	.l0_xoff(osd_l0_xoff), .l0_yoff(osd_l0_yoff),
-	.l1_xoff(osd_l1_xoff), .l1_yoff(osd_l1_yoff),
 	.spr_xoff(osd_spr_xoff), .spr_yoff(osd_spr_yoff),
 	.fg_xoff(osd_fg_xoff), .fg_yoff(osd_fg_yoff),
 	// Text ROM download → FG BRAM
@@ -608,7 +599,7 @@ darius_dual68k_top game
 	// Savestate
 	.ss_save(ss_save_t), .ss_load(ss_load_t), .ss_slot(ss_slot),
 	.paused_real(paused_safe), .ss_pause_out(ss_pause),
-	// OSD mixer gain (9 selettori 4-bit). Default 0 = mixer invariato.
+	// OSD mixer gain (9 4-bit selectors). Default 0 = mixer unchanged.
 	.mix_sel_fm0(mix_sel_fm0), .mix_sel_fm1(mix_sel_fm1),
 	.mix_sel_p0a(mix_sel_p0a), .mix_sel_p0b(mix_sel_p0b), .mix_sel_p0c(mix_sel_p0c),
 	.mix_sel_p1a(mix_sel_p1a), .mix_sel_p1b(mix_sel_p1b), .mix_sel_p1c(mix_sel_p1c),
@@ -618,10 +609,10 @@ darius_dual68k_top game
 	.audio_r(game_audio_r)
 );
 
-// OSD mixer gain — 9 selettori 3-bit su bit liberi contigui (validati con
-// tools/status_bit_audit.py: 0 collisioni). Estesi a 4-bit (zero-pad) per il
-// modulo audio_mixer_gain: 3 bit = 8 voci (indici 0..7 di osd_mul; 0=Default).
-// Bit liberati hardcodando i 3 controlli non-OSD (SDRAM prio, CPU/Z80 clk).
+// OSD mixer gain — 9 3-bit selectors on contiguous free bits (validated with
+// tools/status_bit_audit.py: 0 collisions). Extended to 4-bit (zero-pad) for the
+// audio_mixer_gain module: 3 bits = 8 entries (indices 0..7 of osd_mul; 0=Default).
+// Bits freed by hardcoding the 3 non-OSD controls (SDRAM prio, CPU/Z80 clk).
 wire [3:0] mix_sel_fm0 = {1'b0, status[21:19]};
 wire [3:0] mix_sel_fm1 = {1'b0, status[24:22]};
 wire [3:0] mix_sel_p0a = {1'b0, status[27:25]};
@@ -632,7 +623,7 @@ wire [3:0] mix_sel_p1b = {1'b0, status[14:12]};
 wire [3:0] mix_sel_p1c = {1'b0, status[17:15]};
 wire [3:0] mix_sel_msm = {1'b0, status[125:123]};
 
-// === Savestate UI (pattern BoogieWings, 1:1 — slot estesi a 16) ===
+// === Savestate UI (BoogieWings pattern, 1:1 — slots extended to 16) ===
 wire [3:0]  ss_slot;
 wire        ss_save_t, ss_load_t;
 wire [15:0] joy_all = joy0 | joy1;
@@ -687,8 +678,8 @@ triple_screen_test u_video (
 	.render_y(render_y),
 	.render_y_next(render_y_next),
 	.render_y_nat(render_y_nat),
-	.vshrink(status[29:28]),   // CRT Shrink: compressione verticale, zero memoria (darius_vshrink)
-	.vshrink_ilace(status[34]), // CRT Shrink interlacciato: campi alterni, il doppio delle righe sul CRT
+	.vshrink(status[29:28]),   // CRT Shrink: vertical compression, zero memory (darius_vshrink)
+	.vshrink_ilace(status[34]), // CRT Shrink interlaced: alternating fields, twice the lines on the CRT
 	.render_y_first(render_y_first),
 	.field(video_field),
 	.R(video_r),
@@ -696,12 +687,12 @@ triple_screen_test u_video (
 	.B(video_b)
 );
 
-// Sample & hold a ce_pix: l'RGB composito viene campionato nel punto sicuro
-// del periodo pixel (fine intervallo, pipeline palette/warm-up cambio pannello
-// già stabili) e tenuto COSTANTE per l'intero periodo. Rimuove A MONTE la
-// colonna spuria ai confini pannello (x=288/576) visibile sul path analogico
-// (che emette in continuo, non campiona una volta sola come lo scaler HDMI).
-// Sync ritardati insieme all'RGB: relazioni temporali identiche, HDMI invariato.
+// Sample & hold at ce_pix: the composite RGB is sampled at the safe point
+// of the pixel period (end of interval, palette pipeline/panel-change warm-up
+// already stable) and held CONSTANT for the whole period. Removes UPSTREAM the
+// spurious column at the panel boundaries (x=288/576) visible on the analog path
+// (which outputs continuously, it does not sample only once like the HDMI scaler).
+// Syncs delayed together with the RGB: identical timing relationships, HDMI unchanged.
 reg [7:0] vid_r_q, vid_g_q, vid_b_q;
 reg       hb_q, vbl_q, hs_q, vs_q;
 always @(posedge clk_sys) if (ce_pix) begin
@@ -716,16 +707,16 @@ end
 
 assign CLK_VIDEO = clk_sys;
 assign CE_PIXEL  = crt_on ? rd_ce : fc_ce;
-assign VGA_HS    = crt_on ? str_hs : fc_hs;  // follow: HSync ricentrato; CRT Adjust: dal modulo
+assign VGA_HS    = crt_on ? str_hs : fc_hs;  // follow: re-centered HSync; CRT Adjust: from the module
 assign VGA_VS    = crt_on ? str_vs : vs_q;
 
-// Follow-cam: vista single-screen che segue la navicella (status[10:8]);
-// [11] = Triple CRT Wide (ri-emissione 16MHz, solo view=Triple)
+// Follow-cam: single-screen view that follows the player ship (status[10:8]);
+// [11] = Triple CRT Wide (16MHz re-emission, view=Triple only)
 wire [2:0] follow_view = status[10:8];
 wire follow_en = (follow_view != 3'd0);
 wire wide3_mode = (follow_view == 3'd0) && status[11];
 wire [7:0] fc_r, fc_g, fc_b;
-wire       fc_hb, fc_hs, fc_ce, fc_vb;   // fc_vb: VBlank dello stream rigenerato (una riga dopo, con follow-cam/Wide)
+wire       fc_hb, fc_hs, fc_ce, fc_vb;   // fc_vb: VBlank of the regenerated stream (one line later, with follow-cam/Wide)
 wire [9:0] fc_ovl_x;
 
 darius_followcam u_followcam (
@@ -737,7 +728,6 @@ darius_followcam u_followcam (
 	.HBlank     (hb_q),
 	.HSync      (hs_q),
 	.VBlank     (vbl_q),
-	.render_y   (render_y),
 	.render_x   (render_x),
 	.ship_x     (ship_x),
 	.ship_commit(ship_commit),
@@ -754,13 +744,13 @@ darius_followcam u_followcam (
 	.ovl_x      (fc_ovl_x)
 );
 
-// Pause overlay: dim video + logo 48x48 al centro durante pausa.
-// OSD "Clean Pause" (status[18]): ON=video raw senza addon, OFF=overlay attivo.
+// Pause overlay: dim video + 48x48 logo in the center during pause.
+// OSD "Clean Pause" (status[18]): ON=raw video without add-ons, OFF=overlay active.
 wire [7:0] av_r, av_g, av_b;
 pause_overlay u_pause_ovl (
 	.clk       (clk_sys),
-	.pause     (pause_req & paused_safe),  // SOLO pausa utente: il savestate
-	                                       // pausa il gioco ma non mostra overlay
+	.pause     (pause_req & paused_safe),  // user pause ONLY: the savestate
+	                                       // pauses the game but shows no overlay
 	.clean     (status[18]),
 	.render_x  (fc_ovl_x),
 	.render_y  (render_y),
@@ -772,42 +762,42 @@ pause_overlay u_pause_ovl (
 	.rgb_b_out (av_b)
 );
 
-// ── CRT Adjust (H-Size + H-Position + V-Shift) — portato 1:1 da Legionnaire ──
-// Contenuto spostato/scalato nel line buffer, sync nativi -> nessun desync CRT.
-// OFF (default) = bypass puro, HDMI intoccato. ON: anche l'HDMI segue (trade-off
-// documentato nel modulo).
+// ── CRT Adjust (H-Size + H-Position + V-Shift) — ported 1:1 from Legionnaire ──
+// Content shifted/scaled in the line buffer, native syncs -> no CRT desync.
+// OFF (default) = pure bypass, HDMI untouched. ON: HDMI follows too (trade-off
+// documented in the module).
 localparam int H_TOTAL_DAR = 1527;
 localparam int V_TOTAL_DAR = 262;
 
 reg crt_on;
 always @(posedge clk_sys) if (ce_pix) crt_on <= status[86];
 
-// H-Size (status[91:87], 5-bit two's complement): 0=nativo, +1..+15 enlarge,
-// -1..-16 shrink. Base periodo Darius = 16 quarti (2 clk @48M = 24MHz pixel; 02/11, era 4 clk @96M):
-// clamp minimo 8 quarti (1 clk) — hsize molto negativo non puo' azzerare il periodo.
+// H-Size (status[91:87], 5-bit two's complement): 0=native, +1..+15 enlarge,
+// -1..-16 shrink. Darius period base = 16 quarters (2 clk @48M = 24MHz pixel; 02/11, was 4 clk @96M):
+// minimum clamp 8 quarters (1 clk) — a very negative hsize cannot bring the period to zero.
 reg signed [4:0] hsize_s;
 always @(posedge clk_sys) if (ce_pix) hsize_s <= $signed(status[91:87]);
 
-// H-Position (status[98:92], 7 bit in complemento a due): 0..63 = +0..+63 (destra), 64..127 = -64..-1.
-// Scala x4: la linea Darius e' 1527 slot (vs 384 Legionnaire) — senza scala
-// ogni passo muove ~1/4 del dovuto. x4 -> -256..+252 pixel nativi di schermo, passo 0.26% della linea.
-// 06/11: da -48..+48 a -64..+63 (l'immagine nativa sta a destra); i valori -48..+48 restano gli stessi. Con il
-// CRT Adjust che compensa H-Size (centro fermo), H-Position e' in pixel di schermo qualunque sia H-Size.
+// H-Position (status[98:92], 7-bit two's complement): 0..63 = +0..+63 (right), 64..127 = -64..-1.
+// x4 scale: the Darius line is 1527 slots (vs 384 Legionnaire) — without scaling
+// each step moves ~1/4 of what it should. x4 -> -256..+252 native screen pixels, step 0.26% of the line.
+// 06/11: from -48..+48 to -64..+63 (the native image sits to the right); the values -48..+48 stay the same. With the
+// CRT Adjust compensating H-Size (fixed center), H-Position is in screen pixels whatever H-Size is.
 reg [6:0] hpos_d;
 always @(posedge clk_sys) if (ce_pix) hpos_d <= status[98:92];
 wire signed [10:0] hpos_off = {{2{hpos_d[6]}}, hpos_d, 2'b00};
 
-// V-Shift (status[103:99], signed 5-bit -16..+15 righe).
+// V-Shift (status[103:99], signed 5-bit -16..+15 lines).
 reg signed [5:0] vshift_off;
 always @(posedge clk_sys) if (ce_pix) vshift_off <= $signed(status[103:99]);
 
-// Read rate a QUARTI di pixel, accumulatore: +8 quarti per clk a 48 MHz. Periodo = 16+hsize quarti
-// (nativo 16 = 2 clk), reset sul RISE di hs_ref (pattern Legionnaire).
+// Read rate in QUARTERS of a pixel, accumulator: +8 quarters per clk at 48 MHz. Period = 16+hsize quarters
+// (native 16 = 2 clk), reset on the RISE of hs_ref (Legionnaire pattern).
 wire hs_ref;
 reg  hs_ref_d;
 always @(posedge clk_sys) hs_ref_d <= hs_ref;
 wire hs_ref_rise = hs_ref & ~hs_ref_d;
-// Base periodo: 16 quarti (2 clk, 24MHz) — 24 quarti (3 clk, 16MHz) in Triple Wide
+// Period base: 16 quarters (2 clk, 24MHz) — 24 quarters (3 clk, 16MHz) in Triple Wide
 wire [7:0] rd_base = wide3_mode ? 8'd24 : 8'd16;
 wire [7:0] rd_period_raw = rd_base + {{3{hsize_s[4]}}, hsize_s};
 wire [7:0] rd_period = (rd_period_raw < 8'd8) ? 8'd8 : rd_period_raw;
@@ -821,13 +811,13 @@ end
 wire rd_ce = crt_on ? rd_tick : fc_ce;
 
 wire [7:0] str_r, str_g, str_b;
-wire       str_hs, str_vs, str_hb, str_vb;
-// Darius = gioco LARGO e centrato (attivo 864-1296 su 1527): HPOS_CONTENTSHIFT.
+wire       str_hs, str_vs, str_hb;
+// Darius = WIDE, centered game (active 864-1296 out of 1527): HPOS_CONTENTSHIFT.
 crt_adjust #(
 	.VTOTAL   (V_TOTAL_DAR),
 	.HTOTAL   (H_TOTAL_DAR),
-	.HPOS_MODE(1),         // 1 = HPOS_CONTENTSHIFT (gioco largo/centrato)
-	.AW       (12)         // 2048 sample/banco (linea 1527 slot)
+	.HPOS_MODE(1),         // 1 = HPOS_CONTENTSHIFT (wide/centered game)
+	.AW       (12)         // 2048 samples/bank (line 1527 slots)
 ) u_crt_adjust (
 	.clk      (clk_sys),
 	.pxl_cen  (fc_ce),
@@ -835,35 +825,35 @@ crt_adjust #(
 	.active   (crt_on),
 	.hsize    (hsize_s),
 	.hoffset  (hpos_off),
-	.hbase    (rd_base),             // base del ritmo di lettura: H-Size compensato (centro fermo)
+	.hbase    (rd_base),             // base of the read rate: H-Size compensated (fixed center)
 	.voffset  (vshift_off),
 	.r_in     (av_r), .g_in (av_g), .b_in (av_b),
-	.hs_in    (fc_hs),           // HSync nativo del modo corrente -> no desync
+	.hs_in    (fc_hs),           // native HSync of the current mode -> no desync
 	.vs_in    (vs_q),
-	.hb_in    (fc_hb | fc_vb),               // blank dello stream rigenerato
+	.hb_in    (fc_hb | fc_vb),               // blank of the regenerated stream
 	.vb_in    (fc_vb),
 	.r_out    (str_r), .g_out (str_g), .b_out (str_b),
 	.hs_out   (str_hs), .vs_out (str_vs),
-	.hb_out   (str_hb), .vb_out (str_vb),
+	.hb_out   (str_hb), .vb_out (),
 	.hs_ref_out (hs_ref)
 );
 
-// Finestra DE con il CRT Adjust acceso: la finestra del modulo (~hb_out), che segue l'immagine spostata e allargata e
-// spegne le righe di VBlank allineate alla riga che il modulo legge (come la DE dopo crt_adjust_sys nei core nuovi).
-// 06/11: prima la DE si apriva all'attivo NATIVO (schema Legionnaire/Blood Bros): con H-Position verso sinistra, o con
-// H-Size negativo, la parte d'immagine prima dell'attivo nativo usciva a DE chiusa e il framework la metteva a nero
-// (l'immagine "andava dietro al nero" invece di spostarsi).
+// DE window with CRT Adjust on: the module's window (~hb_out), which follows the shifted and widened image and
+// blanks the VBlank lines aligned to the line the module reads (like the DE after crt_adjust_sys in the new cores).
+// 06/11: previously the DE opened at the NATIVE active area (Legionnaire/Blood Bros scheme): with H-Position toward the left, or with
+// negative H-Size, the part of the image before the native active area came out with DE closed and the framework blanked it to black
+// (the image "went behind the black" instead of moving).
 wire str_active = ~str_hb;
 
-// Output: ON -> dal modulo; OFF -> nativo.
+// Output: ON -> from the module; OFF -> native.
 assign VGA_R = crt_on ? str_r : av_r;
 assign VGA_G = crt_on ? str_g : av_g;
 assign VGA_B = crt_on ? str_b : av_b;
 
-// Aspect ratio: Original = 4:1 (3x 4:3 monitors); in follow AR esatto W:224.
+// Aspect ratio: Original = 4:1 (3x 4:3 monitors); in follow, exact AR W:224.
 // Full Screen = 0:0
 wire [11:0] follow_arx = (follow_view == 3'd2) ? 12'd320 :
-                         (follow_view == 3'd3) ? 12'd432 : 12'd288;  // 1 e 4 (jump) = 288
+                         (follow_view == 3'd3) ? 12'd432 : 12'd288;  // 1 and 4 (jump) = 288
 wire [11:0] arx = (!ar) ? (follow_en ? follow_arx : 12'd4) : (ar - 1'd1);
 wire [11:0] ary = (!ar) ? (follow_en ? 12'd224     : 12'd1) : 12'd0;
 

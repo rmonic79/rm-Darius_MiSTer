@@ -40,58 +40,55 @@ module darius_followcam (
 	input  wire       clk,
 	input  wire       reset,
 	input  wire [2:0] view,        // OSD: 0=triple, 1=288, 2=320, 3=432,
-	                               //      4=screen jump (288, camera a scatti)
-	input  wire       wide3,       // OSD: triple CRT wide (solo con view=0):
-	                               // ri-emette la linea a 16MHz (/6) — 864 attivi
-	                               // su 1018 slot = 54us, repeat 1:1 intero
+	                               //      4=screen jump (288, snapping camera)
+	input  wire       wide3,       // OSD: triple CRT wide (only with view=0):
+	                               // re-emits the line at 16MHz (/6) — 864 active
+	                               // out of 1018 slots = 54us, integer 1:1 repeat
 
 	input  wire       ce_pix,
-	input  wire       HBlank,      // timing RENDER (864 attivi su 1527)
+	input  wire       HBlank,      // RENDER timing (864 active out of 1527)
 	input  wire       HSync,
 	input  wire       VBlank,
-	input  wire [8:0] render_y,
 	input  wire [9:0] render_x,
 
-	// Tracking nave (da darius_sprite_renderer)
-	input  wire [9:0] ship_x,      // ultima X commitata (coord. schermo 0..863)
-	input  wire       ship_commit, // pulse 1 clk a ogni commit
+	// Ship tracking (from darius_sprite_renderer)
+	input  wire [9:0] ship_x,      // last committed X (screen coord. 0..863)
+	input  wire       ship_commit, // 1-clk pulse on every commit
 
-	// Composito completo dal compositor
+	// Full composite from the compositor
 	input  wire [7:0] r_in, g_in, b_in,
 
 	output wire [7:0] r_out, g_out, b_out,
-	// Timing display (in follow: finestra allargata; in triple: passthrough)
+	// Display timing (in follow: widened window; in triple: passthrough)
 	output wire       HBlank_out,
-	// VBlank dello stream RIGENERATO: il display esce con una riga di ritardo rispetto al render, quindi il suo VBlank va
-	// ritardato di altrettanto (come darius2_followcam). Senza follow-cam/Wide e' VBlank.
+	// VBlank of the REGENERATED stream: the display comes out one line late with respect to the render, so its VBlank must be
+	// delayed by the same amount (as in darius2_followcam). Without follow-cam/Wide it is VBlank.
 	output wire       VBlank_out,
 	output wire       HSync_out,
-	// pixel-ce dello stream in uscita (= ce_pix, o 16MHz in triple wide)
+	// pixel-ce of the output stream (= ce_pix, or 16MHz in triple wide)
 	output wire       pix_ce,
-	// Coordinata X per il pause_overlay (display slot in follow, render_x in triple)
+	// X coordinate for the pause_overlay (display slot in follow, render_x in triple)
 	output wire [9:0] ovl_x
 );
 
 localparam [10:0] H_TOTAL = 11'd1527;
 
-// view è quasi-statico (OSD): doppia registrazione per tagliare il path
-// hps_io.status -> camera/contatori (setup fail @96MHz altrimenti)
-// Classi larghezza: 288 (view 1 e 4-jump), 320 (view 2), 432 (view 3)
+// view is quasi-static (OSD): double registration to cut the path
+// hps_io.status -> camera/counters (setup fail @96MHz otherwise)
+// Width classes: 288 (view 1 and 4-jump), 320 (view 2), 432 (view 3)
 reg [2:0]  view_r;
 reg        wide3_r;
-reg        en;                   // follow attivo (view != 0)
-reg        w3;                   // triple wide attivo (view==0 && wide3)
-reg        out_en;               // en | w3: display rigenerato
-reg        jump;                 // view 4: camera a scatti per pannello
-reg [1:0]  rpt;                  // repeat mondo - 1 (3 = x4, 2 = x3, 0 = x1 wide3)
+reg        w3;                   // triple wide active (view==0 && wide3)
+reg        out_en;               // follow active or triple wide: regenerated display
+reg        jump;                 // view 4: camera snaps per panel
+reg [1:0]  rpt;                  // world repeat - 1 (3 = x4, 2 = x3, 0 = x1 wide3)
 reg [9:0]  half_w, cam_max, cam_center;
-reg [10:0] disp_act;             // slot attivi display
-reg [10:0] hs_start, hs_end;     // finestra HSync display
+reg [10:0] disp_act;             // display active slots
+reg [10:0] hs_start, hs_end;     // display HSync window
 wire v_w288 = (view_r == 3'd1) || (view_r == 3'd4);
 always @(posedge clk) begin
 	view_r     <= view;
 	wide3_r    <= wide3;
-	en         <= (view_r != 3'd0);
 	w3         <= (view_r == 3'd0) && wide3_r;
 	out_en     <= (view_r != 3'd0) || ((view_r == 3'd0) && wide3_r);
 	jump       <= (view_r == 3'd4);
@@ -103,8 +100,8 @@ always @(posedge clk) begin
 	              (view_r == 3'd2) ? 10'd544 : 10'd432;
 	cam_center <= v_w288           ? 10'd288 :
 	              (view_r == 3'd2) ? 10'd272 : 10'd216;
-	// wide3: 864 attivi su 1018 slot @16MHz — BP corto = immagine a sinistra,
-	// fine-tuning con CRT Adjust. Sync 75 slot (~4.7us).
+	// wide3: 864 active out of 1018 slots @16MHz — short BP = image to the left,
+	// fine-tuning with CRT Adjust. Sync 75 slots (~4.7us).
 	disp_act   <= (view_r == 3'd0) ? 11'd864 :
 	              v_w288           ? 11'd1152 :
 	              (view_r == 3'd2) ? 11'd1280 : 11'd1296;
@@ -116,19 +113,19 @@ always @(posedge clk) begin
 	              (view_r == 3'd2) ? 11'd1478 : 11'd1486;
 end
 
-// ce a 16MHz (/3 di clk a 48 MHz) per wide3, agganciato in fase a inizio linea render.
-// 3054 clk/linea / 3 = 1018 slot esatti — nessuna deriva.
+// ce at 16MHz (/3 of clk at 48 MHz) for wide3, phase-locked to the start of the render line.
+// 3054 clk/line / 3 = exactly 1018 slots — no drift.
 reg [2:0] div6;
 reg       ce6;
 wire      slot_ce = w3 ? ce6 : ce_pix;
-// pixel-ce dello stream in uscita (per CE_PIXEL e crt_adjust a valle)
+// pixel-ce of the output stream (for CE_PIXEL and crt_adjust downstream)
 assign pix_ce = slot_ce;
 
 // =====================================================================
-// Presenza nave: accumulata per frame (commit in qualsiasi punto del frame)
+// Ship presence: accumulated per frame (commit at any point of the frame)
 // =====================================================================
 reg vb_d;
-wire vb_end = vb_d & ~VBlank;   // fine vblank = inizio frame attivo
+wire vb_end = vb_d & ~VBlank;   // end of vblank = start of active frame
 reg seen;
 reg [9:0] ship_x_lat;
 
@@ -148,9 +145,9 @@ end
 
 // =====================================================================
 // Camera: desired = clamp(ship_x - W/2, 0, 864-W); deadzone 4 px,
-// step proporzionale max 4 px/frame (nave max ~3 px/frame).
-// Aritmetica PIPELINATA su 4 stadi (setup fail se in 1 ciclo): serve solo
-// una volta a frame (vb_end), gli stadi sono stabili da migliaia di cicli.
+// proportional step max 4 px/frame (ship max ~3 px/frame).
+// PIPELINED arithmetic over 4 stages (setup fail if in 1 cycle): it is only needed
+// once per frame (vb_end), the stages have been stable for thousands of cycles.
 // =====================================================================
 reg [9:0] cam;
 
@@ -175,15 +172,15 @@ always @(posedge clk) begin
 	if (reset)
 		cam <= 10'd288;
 	else if (vb_end)
-		cam <= jump      ? panel_px :                    // screen jump: snap secco
-		       (cam > cam_max) ? cam_max :               // clamp su cambio W
+		cam <= jump      ? panel_px :                    // screen jump: hard snap
+		       (cam > cam_max) ? cam_max :               // clamp on W change
 		       err_r[11] ? (cam - step_r) : (cam + step_r);
 end
 
-// ── Screen Jump (view 4): camera a scatti sul pannello della nave ─────────
-// Isteresi ±16 px oltre il confine pannello (niente flip-flop ai bordi).
-// Nave assente: pannello centrale.
-reg [1:0] panel;      // 0=sinistro, 1=centro, 2=destro
+// ── Screen Jump (view 4): camera snaps to the ship's panel ─────────
+// Hysteresis ±16 px beyond the panel boundary (no flip-flopping at the edges).
+// Ship absent: center panel.
+reg [1:0] panel;      // 0=left, 1=center, 2=right
 reg [9:0] panel_px;   // panel * 288
 always @(posedge clk) begin
 	if (reset) begin
@@ -203,15 +200,15 @@ always @(posedge clk) begin
 end
 
 // =====================================================================
-// Line buffer composito completo, double-buffer per parità di linea.
-// xBGR555 (5 bit/canale) = lossless: RGB888 a monte è espansione 5->8.
+// Full composite line buffer, double-buffered by line parity.
+// xBGR555 (5 bit/channel) = lossless: the upstream RGB888 is a 5->8 expansion.
 // =====================================================================
 (* ramstyle = "no_rw_check" *) reg [14:0] lb0 [0:1023];
 (* ramstyle = "no_rw_check" *) reg [14:0] lb1 [0:1023];
 
 reg line_par;
 
-// edge detect su HBlank render
+// edge detect on render HBlank
 reg hb_d;
 wire hb_rise = HBlank & ~hb_d;
 wire hb_fall = ~HBlank & hb_d;
@@ -219,15 +216,15 @@ always @(posedge clk) begin
 	hb_d <= HBlank;
 	if (reset)
 		line_par <= 1'b0;
-	else if (hb_rise & ~VBlank)   // fine linea attiva render
+	else if (hb_rise & ~VBlank)   // end of render active line
 		line_par <= ~line_par;
 end
 
-// write side — campiona al ce_pix edge, ESATTAMENTE come il framework:
-// al ce edge che porta hc a x+1, l'RGB pre-edge è il pixel x definitivo
-// (tutte le pipeline a monte, palette e warm-up cambio pannello, sono
-// stabili). widx conta i pixel scritti dalla partenza linea: gli edge
-// hc->1 .. hc->864 catturano i pixel 0..863.
+// write side — samples on the ce_pix edge, EXACTLY like the framework:
+// on the ce edge that takes hc to x+1, the pre-edge RGB is the final pixel x
+// (all upstream pipelines, palette and panel-change warm-up, are
+// stable). widx counts the pixels written since the line start: the edges
+// hc->1 .. hc->864 capture pixels 0..863.
 wire [14:0] pix_in = {r_in[7:3], g_in[7:3], b_in[7:3]};
 reg [9:0] widx;
 always @(posedge clk) begin
@@ -240,36 +237,36 @@ always @(posedge clk) begin
 end
 
 // =====================================================================
-// Display timing follow: contatore di slot agganciato all'inizio della
-// linea attiva render (hb_fall = slot 0). Stessa line rate del render,
-// finestra attiva più larga, HSync ricentrato.
+// Display timing follow: slot counter locked to the start of the
+// render active line (hb_fall = slot 0). Same line rate as the render,
+// wider active window, re-centered HSync.
 // =====================================================================
-// Divisore /6 per wide3: fase agganciata a inizio linea render.
+// /6 divider for wide3: phase locked to the start of the render line.
 always @(posedge clk) begin
 	if (hb_fall) begin
 		div6 <= 3'd0;
 		ce6  <= 1'b0;
 	end else begin
-		div6 <= (div6 == 3'd2) ? 3'd0 : div6 + 3'd1;   // /3 a 48 MHz (era /6 a 96)
-		ce6  <= (div6 == 3'd1);   // pulse su slot boundary /3
+		div6 <= (div6 == 3'd2) ? 3'd0 : div6 + 3'd1;   // /3 at 48 MHz (was /6 at 96)
+		ce6  <= (div6 == 3'd1);   // pulse on /3 slot boundary
 	end
 end
 
 reg [10:0] hc2;
 always @(posedge clk) begin
 	if (hb_fall)
-		hc2 <= 11'd0;             // slot 0 corrente
+		hc2 <= 11'd0;             // current slot 0
 	else if (slot_ce)
 		hc2 <= (hc2 == H_TOTAL - 11'd1) ? 11'd0 : hc2 + 11'd1;
 end
 
 wire disp_hb = (hc2 >= disp_act);
-wire disp_hs = ~((hc2 >= hs_start) && (hc2 < hs_end));  // attivo basso come render
+wire disp_hs = ~((hc2 >= hs_start) && (hc2 < hs_end));  // active low like render
 
-// Parità di lettura latciata a FINE display attivo (slot disp_act, dopo il
-// toggle di line_par allo slot 864): line_par cambia mentre il display attivo
-// prosegue oltre — la lettura resta sul buffer della linea precedente per
-// tutta la linea, e la nuova parità è pronta PRIMA dello slot 0 successivo.
+// Read parity latched at the END of active display (slot disp_act, after the
+// line_par toggle at slot 864): line_par changes while the active display
+// continues beyond it — the read stays on the previous line's buffer for
+// the whole line, and the new parity is ready BEFORE the next slot 0.
 reg rd_par;
 reg dhb_d;
 always @(posedge clk) begin
@@ -278,8 +275,8 @@ always @(posedge clk) begin
 end
 
 // =====================================================================
-// Read side: repeat INTERO — x4 (x3 in Wide). Prefetch +1 slot
-// (stesso pattern dei renderer: dato pronto al ce edge).
+// Read side: INTEGER repeat — x4 (x3 in Wide). Prefetch +1 slot
+// (same pattern as the renderers: data ready at the ce edge).
 // =====================================================================
 reg  [1:0] wcnt;
 reg  [9:0] idx;
@@ -307,24 +304,24 @@ end
 wire [14:0] pix_rd = rd_par ? lb1_q : lb0_q;
 
 // =====================================================================
-// Output: espansione 5->8 (replica MSB), linea 0 nera (contiene l'ultima
-// linea del frame precedente), bypass totale se view=Triple
+// Output: 5->8 expansion (MSB replication), line 0 black (it contains the last
+// line of the previous frame), full bypass if view=Triple
 // =====================================================================
-// 04/11 (come darius2_followcam): il display esce con una riga di ritardo rispetto al render (legge il buffer della
-// riga precedente), quindi il suo VBlank va ritardato di una riga, con la fase del display. Il campione va preso a
-// FINE attivo display, non sul rise di HBlank del render (nelle viste follow il display e' piu' lungo del render).
-// Cosi' la prima riga dopo il VBlank resta spenta (conterrebbe l'ultima del quadro prima: con il CRT Shrink
-// interlacciato il fondo della finestra precedente in cima) e l'ultima riga attiva si vede sulla riga dopo; il VBlank
-// ritardato esce anche (VBlank_out) verso il framework e il CRT Adjust, che altrimenti spegnevano quella riga
-// (crediti tagliati con Wide + CRT Shrink).
+// 04/11 (as in darius2_followcam): the display comes out one line late with respect to the render (it reads the buffer of the
+// previous line), so its VBlank must be delayed by one line, with the display phase. The sample must be taken at the
+// END of display active, not on the render HBlank rise (in the follow views the display is longer than the render).
+// This way the first line after the VBlank stays blanked (it would contain the last one of the previous frame: with interlaced
+// CRT Shrink, the bottom of the previous window at the top) and the last active line is shown on the next line; the delayed
+// VBlank is also output (VBlank_out) to the framework and the CRT Adjust, which otherwise blanked that line
+// (credits cut off with Wide + CRT Shrink).
 reg vb_eol = 1'b1, vb_1l = 1'b1;
 always @(posedge clk) begin
 	if (reset) begin
 		vb_eol <= 1'b1;
 		vb_1l  <= 1'b1;
 	end else begin
-		if (disp_hb & ~dhb_d) vb_eol <= VBlank;   // fine attivo display, riga v
-		if (hb_fall)          vb_1l  <= vb_eol;   // inizio riga v+1
+		if (disp_hb & ~dhb_d) vb_eol <= VBlank;   // end of display active, line v
+		if (hb_fall)          vb_1l  <= vb_eol;   // start of line v+1
 	end
 end
 wire disp_active = ~disp_hb & ~vb_1l;

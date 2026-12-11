@@ -10,19 +10,19 @@
 # Author: Umberto Parisi (rmonic79)
 #
 """
-Genera file .mem con encoding tier+ASCII per modulo pause_text.
+Generates a .mem file with tier+ASCII encoding for the pause_text module.
 
-Formato output: 1 word 9-bit per char (2 bit tier + 7 bit ASCII), salvato
-come 16-bit hex (1 word per riga, valore <= 0x1FF).
+Output format: 1 word (9-bit) per char (2 bit tier + 7 bit ASCII), saved
+as 16-bit hex (1 word per line, value <= 0x1FF).
 
-Sintassi sorgente .txt:
-  - Righe che iniziano con `@` sono separatori/commenti — IGNORATE.
-  - Righe che iniziano con `N:` (N=0..3) → tier=N, testo dopo i due punti.
-  - Righe normali → tier=0 (default, bianco).
-  - Righe vuote → riga vuota tier=0.
+Source .txt syntax:
+  - Lines starting with `@` are separators/comments — IGNORED.
+  - Lines starting with `N:` (N=0..3) → tier=N, text after the colon.
+  - Normal lines → tier=0 (default, white).
+  - Empty lines → empty row tier=0.
 
-Char accettati: 0x20-0x5F (uppercase). Lowercase a..z viene convertito in A..Z.
-Char fuori range diventano space (0x20).
+Accepted chars: 0x20-0x5F (uppercase). Lowercase a..z is converted to A..Z.
+Out-of-range chars become space (0x20).
 
 Usage:
   python gen_msg.py file.txt file.mem CHAR_PER_ROW NUM_ROWS
@@ -42,9 +42,9 @@ def normalize_char(c):
 
 
 def parse_line(line):
-    """Ritorna (tier, text) — tier 0..3, text già normalizzato."""
+    """Returns (tier, text) — tier 0..3, text already normalized."""
     if line.startswith("@"):
-        return None  # commento, skip
+        return None  # comment, skip
     tier = 0
     if len(line) >= 2 and line[0] in "0123" and line[1] == ":":
         tier = int(line[0])
@@ -71,7 +71,7 @@ def main():
             continue
         parsed.append(result)
 
-    # Trunca o pad righe
+    # Truncate or pad rows
     if len(parsed) < num_rows:
         parsed += [(0, "")] * (num_rows - len(parsed))
     else:

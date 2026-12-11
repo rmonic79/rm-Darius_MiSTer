@@ -5,9 +5,9 @@
 */
 
 //============================================================================
-//  Savestate — memory_stream (DMA streaming verso DDR)
-//  Portato fedele da memory_stream.sv di Arcade-TaitoF2 (Martin Donlon).
-//  Hardware-agnostico: dipende solo da ddr_if. Non modificato.
+//  Savestate — memory_stream (DMA streaming to DDR)
+//  Faithfully ported from memory_stream.sv of Arcade-TaitoF2 (Martin Donlon).
+//  Hardware-agnostic: depends only on ddr_if. Not modified.
 //============================================================================
 
 module memory_stream #(parameter COUNT = 16)
@@ -34,12 +34,12 @@ module memory_stream #(parameter COUNT = 16)
 
     output reg          query_req,
     output reg [31:0]   chunk_address,
-    output reg  [7:0]   chunk_select,  // reg: assegnato in always_comb (compat vsim, identico in sintesi)
+    output reg  [7:0]   chunk_select,  // reg: assigned in always_comb (vsim compat, identical in synthesis)
 
     output              busy,
-    // [FIX slot vuoto] 1 = l'ultimo LOAD ha trovato un header sotto-slot NON valido
-    // (magic assente): sotto-slot mai scritto -> nessuno scatter fatto. Latchato
-    // fino al load successivo; il restore 68k lo usa per NON far ripartire il core.
+    // [FIX empty slot] 1 = the last LOAD found an INVALID sub-slot header
+    // (magic missing): sub-slot never written -> no scatter done. Latched
+    // until the next load; the 68k restore uses it to NOT restart the core.
     output reg          slot_empty
 );
 
@@ -110,7 +110,7 @@ module memory_stream #(parameter COUNT = 16)
             query_req <= 0;
             chunk_index <= 0;
             is_reading <= 0;
-            slot_empty <= 0;   // [FIX slot vuoto]
+            slot_empty <= 0;   // [FIX empty slot]
         end
         else begin
             case (state)
@@ -135,7 +135,7 @@ module memory_stream #(parameter COUNT = 16)
                         state <= READ_HEADER;
                         is_reading <= 1;
                         ddr.acquire <= 1;
-                        slot_empty <= 0;   // [FIX slot vuoto] nuovo load: reset flag
+                        slot_empty <= 0;   // [FIX empty slot] new load: reset flag
                     end else if (write_start) begin
                         state <= READ_HEADER;
                         is_reading <= 0;
@@ -158,13 +158,13 @@ module memory_stream #(parameter COUNT = 16)
                             header_data <= ddr.rdata;
 
                             if (is_reading) begin
-                                // [FIX slot vuoto] valida l'header del sotto-slot:
-                                //  - magic bit[63:62]==2'b11 (il save scrive 2'b11; un
-                                //    sotto-slot mai scritto ha residui -> quasi mai 11)
-                                //  - size in [1 .. length/4] (range plausibile)
-                                // Se INVALIDO -> sotto-slot non scritto: NESSUNO scatter
-                                // (vai a IDLE senza READ_MEM_REQ) + alza slot_empty ->
-                                // il restore 68k non fara' ripartire il core.
+                                // [FIX empty slot] validate the sub-slot header:
+                                //  - magic bit[63:62]==2'b11 (the save writes 2'b11; a
+                                //    never-written sub-slot holds leftovers -> almost never 11)
+                                //  - size in [1 .. length/4] (plausible range)
+                                // If INVALID -> sub-slot not written: NO scatter
+                                // (go to IDLE without READ_MEM_REQ) + raise slot_empty ->
+                                // the 68k restore will not restart the core.
                                 if ( (ddr.rdata[63:62] == 2'b11) &&
                                      (ddr.rdata[61:32] != 30'd0) &&
                                      (ddr.rdata[61:32] <= length[31:2]) ) begin
@@ -188,9 +188,9 @@ module memory_stream #(parameter COUNT = 16)
                         ddr.write <= 1;
                         ddr.addr <= start_addr;
                         len = current_addr - (start_addr + 32'd8);
-                        // [FIX slot vuoto] magic 2'b11 nei bit alti (prima 2'b00 fissi):
-                        // marca il sotto-slot come SCRITTO. Il load lo valida; un
-                        // sotto-slot mai scritto (residuo) non ha 2'b11 -> trattato vuoto.
+                        // [FIX empty slot] magic 2'b11 in the high bits (previously fixed 2'b00):
+                        // marks the sub-slot as WRITTEN. The load validates it; a
+                        // never-written sub-slot (leftover) has no 2'b11 -> treated as empty.
                         ddr.wdata[63:32] <= { 2'b11, len[31:2] };
                         ddr.wdata[31:0] <= header_data[31:0] + 32'd1;
                         state <= WRITE_HEADER_WAIT;
@@ -245,15 +245,15 @@ module memory_stream #(parameter COUNT = 16)
                         write_req <= 0;
                         state <= READ_MEM_REQ;
                         if ((chunk_read_data[31:0] != chunk_remaining) || (chunk_read_data[33:32] != chunk_width)) begin
-                            // Size/width del chunk nel FILE != slave attuale (save fatto con una
-                            // build diversa): SKIP pulito — avanza oltre i dati senza scatter.
-                            // Applicare parole disallineate corrompe lo stato (es. HUC 254->256:
-                            // stesso word count ma bit shiftati).
-                            // SKIP FASE-ESATTO: il layout su file dipende dalla fase-parola
-                            // (word_counter) che si PROPAGA tra i chunk (mai azzerata tra chunk):
-                            // linee dati = ceil((wc+count)*bytes_word/8), fase in uscita =
-                            // (wc+count) mod parole_per_linea. Senza aggiornare word_counter
-                            // tutti i chunk successivi verrebbero applicati sfasati di wc parole.
+                            // Chunk size/width in the FILE != current slave (save made with a
+                            // different build): clean SKIP — advance past the data without scatter.
+                            // Applying misaligned words corrupts the state (e.g. HUC 254->256:
+                            // same word count but shifted bits).
+                            // PHASE-EXACT SKIP: the on-file layout depends on the word phase
+                            // (word_counter), which PROPAGATES across chunks (never cleared between chunks):
+                            // data lines = ceil((wc+count)*bytes_word/8), outgoing phase =
+                            // (wc+count) mod words_per_line. Without updating word_counter
+                            // all following chunks would be applied out of phase by wc words.
                             current_addr <= current_addr + (((({29'd0, word_counter} + chunk_remaining) << chunk_width) + 32'd7) & 32'hFFFFFFF8);
                             word_counter <= (word_counter + chunk_remaining[2:0]) & word_end[chunk_width];
                             chunk_remaining <= 0;
@@ -263,9 +263,9 @@ module memory_stream #(parameter COUNT = 16)
                     end else if (&query_delay) begin
                         write_req <= 0;
                         query_req <= 0;
-                        // Skip su timeout (slave assente): stessa formula fase-esatta. (Prima
-                        // avanzava di chunk_remaining BYTE senza fase -> header successivo letto
-                        // a meta' chunk = tutti i chunk seguenti disallineati.)
+                        // Skip on timeout (slave missing): same phase-exact formula. (Previously
+                        // it advanced by chunk_remaining BYTES without phase -> next header read
+                        // mid-chunk = all following chunks misaligned.)
                         current_addr <= current_addr + (((({29'd0, word_counter} + chunk_remaining) << chunk_width) + 32'd7) & 32'hFFFFFFF8);
                         word_counter <= (word_counter + chunk_remaining[2:0]) & word_end[chunk_width];
                         chunk_remaining <= 0;

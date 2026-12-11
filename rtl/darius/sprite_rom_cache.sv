@@ -17,9 +17,9 @@
     Version: 1.0
     Date: 2026
 
-    Cache logic based on Darius2NinjaWarriors, adapted to Darius Rework:
+    Cache logic based on Darius2NinjaWarriors, adapted to this core:
       - SDRAM backend via graphics port 3 of sdrc_darius (pulse/valid protocol),
-        NOT a DDR3 toggle (Darius Rework keeps the sprite ROM in SDRAM).
+        NOT a DDR3 toggle (this core keeps the sprite ROM in SDRAM).
       - cache DOUBLED vs NinjaWarriors: 2048 sets x 2 way = 4096 entries
         (Darius sprite address space = 20 bit, addr[19:0]).
 */
@@ -41,13 +41,13 @@ module sprite_rom_cache (
 	input  wire        clk,
 	input  wire        reset,
 
-	// Lato renderer (rising-edge protocol, come spriterom_*)
+	// Renderer side (rising-edge protocol, like spriterom_*)
 	input  wire [23:0] req_addr,
 	input  wire        req_pulse,
 	output reg  [31:0] resp_data,
 	output reg         resp_valid,
 
-	// Lato backend (verso arbiter client r3): pulse req -> valid pulse
+	// Backend side (towards arbiter client r3): pulse req -> valid pulse
 	output reg  [23:0] be_addr,
 	output reg         be_req,
 	input  wire [31:0] be_data,
@@ -55,7 +55,7 @@ module sprite_rom_cache (
 );
 
 // =====================================================================
-// 2-way set associative, 2048 set x 2 way = 4096 entry (RADDOPPIATA)
+// 2-way set associative, 2048 set x 2 way = 4096 entry (DOUBLED)
 // =====================================================================
 (* ramstyle = "M10K" *) reg [31:0] cache_data_w0 [0:2047];
 (* ramstyle = "M10K" *) reg [31:0] cache_data_w1 [0:2047];
@@ -139,7 +139,7 @@ always @(posedge clk) begin
 		cache_we_w0 <= 1'b0;
 		cache_we_w1 <= 1'b0;
 		lru_we      <= 1'b0;
-		be_req      <= 1'b0;   // pulse: alto 1 ck
+		be_req      <= 1'b0;   // pulse: high 1 ck
 
 		case (state)
 			ST_CLEAR: begin
@@ -171,7 +171,7 @@ always @(posedge clk) begin
 					lru_we_val   <= hit_w0 ? 1'b1 : 1'b0;
 					state        <= ST_IDLE;
 				end else begin
-					// miss: richiedi al backend (arbiter r3), pulse 1 ck
+					// miss: request from the backend (arbiter r3), pulse 1 ck
 					be_addr <= pending_addr;
 					be_req  <= 1'b1;
 					state   <= ST_WAIT_RAM;

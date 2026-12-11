@@ -31,8 +31,8 @@ module darius_fg_renderer (
 	input  wire        reset,
 	input  wire  [9:0] render_x,
 	input  wire  [8:0] render_y,
-	input  wire  [8:0] render_y_next,   // riga sorgente della riga di display dopo (CRT Shrink); spento = render_y+1
-	input  wire  [8:0] render_y_first,  // prima riga del quadro dopo (CRT Shrink interlacciato); altrimenti 0
+	input  wire  [8:0] render_y_next,   // source line of the next display line (CRT Shrink); off = render_y+1
+	input  wire  [8:0] render_y_first,  // first line of the next frame (interlaced CRT Shrink); otherwise 0
 
 	// FG RAM read (via Port B mux)
 	output reg  [13:0] fg_ram_addr,
@@ -88,7 +88,7 @@ end
 
 reg       display_buf_sel;
 reg       prep_buf_sel;
-// prep_line_y e prep_done dichiarati qui: li usa fg_swap_now, prima della FSM
+// prep_line_y and prep_done declared here: fg_swap_now uses them, before the FSM
 reg [8:0] prep_line_y;
 reg       prep_done;
 
@@ -104,27 +104,27 @@ wire      start_of_line = in_active && (render_y != prev_render_y);
 // =====================================================================
 // Display pipeline — timing fix 2026-04-08
 // Critical path pre-fix: hc[] → render_x → linebuf → disp_raw (~11.3 ns)
-// Fix: pre-register display address + prefetch +1 per compensare lo stadio
-// extra (mimetico di darius_panel_renderer). Vedi docs/architecture/
-// timing_fix_fg_pipeline.md per dettagli e criteri di verifica.
+// Fix: pre-register display address + prefetch +1 to compensate for the
+// extra stage (mirrors darius_panel_renderer). See docs/architecture/
+// timing_fix_fg_pipeline.md for details and verification criteria.
 // =====================================================================
 reg  [8:0] linebuf0_q, linebuf1_q;
-reg        disp_valid_r;     // 48 MHz: allo stadio del line buffer
+reg        disp_valid_r;     // 48 MHz: at the line buffer stage
 
 wire [9:0] disp_lookup_x = (render_x < (H_ACTIVE - 10'd1))
                             ? (render_x + 10'd1)
                             : (H_ACTIVE - 10'd1);
 
-// 02/11, 48 MHz: tolti lo stadio d'indirizzo e quello del mux (messi per il timing a 96). Il line buffer e' letto
-// con l'indirizzo anticipato di 1 pixel e il valid registrato insieme, poi palette e fg_rgb: 3 registri.
+// 02/11, 48 MHz: removed the address stage and the mux stage (added for timing at 96). The line buffer is read
+// with the address advanced by 1 pixel and the valid registered alongside, then palette and fg_rgb: 3 registers.
 always @(posedge clk) begin
 	disp_valid_r  <= (render_x < H_ACTIVE) && in_active;
 	linebuf0_q    <= linebuf0[disp_lookup_x];
 	linebuf1_q    <= linebuf1[disp_lookup_x];
 end
-// 03/11, 48 MHz: nel clock d'inizio riga (start_of_line) il mux usa il buffer che lo scambio carica e la lettura vale,
-// come a 96, dove quella lettura arrivava dopo lo scambio: il pixel 0 prende l'opacita' dal pixel 863 del buffer della
-// nuova riga e il colore dalla voce 0 della palette (stesso risultato del core a 96 MHz, banco tb_chain).
+// 03/11, 48 MHz: in the start-of-line clock (start_of_line) the mux uses the buffer that the swap loads, and the read is valid,
+// as at 96, where that read arrived after the swap: pixel 0 takes its opacity from pixel 863 of the buffer of the
+// new line and its color from palette entry 0 (same result as the 96 MHz core, testbench tb_chain).
 wire       fg_swap_now = start_of_line && prep_done && (prep_line_y == render_y);
 wire       disp_sel    = fg_swap_now ? prep_buf_sel : display_buf_sel;
 wire [8:0] disp_raw    = disp_sel ? linebuf1_q : linebuf0_q;
@@ -165,7 +165,6 @@ reg [3:0]  state;
 reg [9:0]  clear_x;
 reg [8:0]  prep_y;
 reg [6:0]  tile_col;
-reg [15:0] cur_attr;
 reg [15:0] cur_code;
 reg [15:0] cur_romword;   // 16-bit tile pixel word from text_rom
 reg        cur_flipx, cur_flipy;
@@ -216,12 +215,12 @@ always @(posedge clk) begin
 			display_buf_sel <= prep_buf_sel;
 			prep_buf_sel    <= ~prep_buf_sel;
 			prep_done       <= 1'b0;
-			next_prep_y     <= render_y_next;   // spento: render_y+1 come prima (224 dopo l'ultima: fermo fino al VBlank)
+			next_prep_y     <= render_y_next;   // off: render_y+1 as before (224 after the last one: held until VBlank)
 		end
 
 		// VBlank: prepare line 0 for next frame
 		if (vblank_start) begin
-			next_prep_y <= render_y_first;   // 0 senza interlacciato
+			next_prep_y <= render_y_first;   // 0 without interlace
 			prep_done   <= 1'b0;
 		end
 
@@ -257,7 +256,6 @@ always @(posedge clk) begin
 			S_WAIT_ATTR: state <= S_LATCH_ATTR;
 
 			S_LATCH_ATTR: begin
-				cur_attr  <= fg_ram_rdata;
 				cur_color <= fg_ram_rdata[6:0];
 				cur_flipx <= fg_ram_rdata[14];
 				cur_flipy <= fg_ram_rdata[15];

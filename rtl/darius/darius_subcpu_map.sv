@@ -19,9 +19,9 @@
 
 */
 
-// darius_subcpu_map — Memory map del Sub 68000.
-// Decode e dispatch bus della CPU secondaria verso ROM, shared RAM,
-// sprite RAM, FG RAM, palette e I/O.
+// darius_subcpu_map — Memory map of the Sub 68000.
+// Bus decode and dispatch of the secondary CPU to ROM, shared RAM,
+// sprite RAM, FG RAM, palette and I/O.
 
 module darius_subcpu_map
 #(

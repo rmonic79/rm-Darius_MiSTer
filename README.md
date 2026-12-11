@@ -9,11 +9,14 @@ MSM5205** audio, driving the game's signature **triple-screen** ultra-wide
 display. This core reimplements the hardware in SystemVerilog from MAME
 references and hardware observation on original PCBs.
 
-**All four processors and the SDRAM controller are my own designs**, each
-written from scratch and published in its own repository:
+**All four processors, the sound chips and the SDRAM controller are my own
+designs**, each written from scratch and published in its own repository:
 [rm68000](https://github.com/rmonic79/rm68000) for the two 68000s,
-[rmZ80](https://github.com/rmonic79/rmZ80) for the two Z80s and
-[rmSdram](https://github.com/rmonic79/rmSdram_MiSTer) for the SDRAM.
+[rmZ80](https://github.com/rmonic79/rmZ80) for the two Z80s,
+[rmYamahaFM](https://github.com/rmonic79/rmYamahaFM) and
+[rmYamahaSSG_PSG](https://github.com/rmonic79/rmYamahaSSG_PSG) for the two
+YM2203, [rmOKI_MSM_ADPCM](https://github.com/rmonic79/rmOKI_MSM_ADPCM) for the
+MSM5205 and [rmSdram](https://github.com/rmonic79/rmSdram_MiSTer) for the SDRAM.
 
 ---
 
@@ -69,10 +72,44 @@ one continuous 864-pixel-wide playfield.
 
 ## Status
 
-**Current version: 1.9** (November 2026).
+**Current version: 2.0** (December 2026).
 
 The core runs the full game end-to-end on all supported ROM sets and has been
 tested on real MiSTer hardware.
+
+## What's new in 2.0
+
+### Own sound chips
+
+Version 2.0 replaces the sound chips of the board with designs of my own. **No
+third-party processor, sound chip or SDRAM code is left in the core.**
+
+- **YM2203 ×2** — the FM part from
+  [rmYamahaFM](https://github.com/rmonic79/rmYamahaFM), with the SSG
+  (PSG) of [rmYamahaSSG_PSG](https://github.com/rmonic79/rmYamahaSSG_PSG). The
+  chip gives the exact step of the PSG converter for each channel; the core
+  applies to it the 32 volume levels measured on MAME's output, as in 1.9.
+- **MSM5205** — [rmOKI_MSM_ADPCM](https://github.com/rmonic79/rmOKI_MSM_ADPCM).
+- **PSG DC-removal filter** — `rmYM2149_dcrm`, part of rmYamahaSSG_PSG: a
+  first-order high-pass with a time constant of 1024 samples at 192 kHz
+  (5.3 ms, about 30 Hz). The mean is kept with 11 fractional bits and rounded,
+  so after any change of a constant input the output returns exactly to zero.
+  It uses the same arithmetic as the software port of the game, so the two give
+  the same samples. On the game's 47 sounds it gives the same spectrum as the
+  filter of 1.9 within 0.2 dB in every band that carries the sound.
+- **Savestates of the sound chips**: the two YM2203 and the MSM5205 save and
+  restore their internal state through their own savestate ports.
+
+### Processors
+
+- **rm68000 1.1** for the two 68000s: the response to the control pins (HALT,
+  bus arbitration, BERR, interrupts, STOP) measured pin by pin, and the
+  savestate of the two CPUs with the hidden sample of level 7. The game, the
+  pause and the savestates were tested on the hardware with it.
+
+### Other
+
+- **Pause overlay**: supporters list updated.
 
 ## What's new in 1.9
 
@@ -364,8 +401,8 @@ untouched.
 | Main CPU         | Motorola 68000 @ 8 MHz (rm68000)                         |
 | Sub CPU          | Motorola 68000 @ 8 MHz (rm68000)                         |
 | Sound CPU        | Z80 ×2 @ 4 MHz — music + ADPCM/FX (rmZ80)                |
-| Sound chip 1     | Yamaha YM2203 OPN ×2 — FM + SSG/PSG (jt12)               |
-| Sound chip 2     | OKI MSM5205 ADPCM (jt5205)                               |
+| Sound chip 1     | Yamaha YM2203 OPN ×2 — FM + SSG/PSG (rmYM2203)           |
+| Sound chip 2     | OKI MSM5205 ADPCM (rmMSM5205)                            |
 | Tilemaps         | Taito PC080SN ×2 (two scrolling tile layers)             |
 | Sprites          | Taito PC090OJ (16×16 4bpp, buffered sprite RAM)          |
 | Comms            | Taito PC060HA (master/slave)                             |
@@ -440,8 +477,8 @@ rm-Darius_MiSTer/
 │   ├── rm68000/     rm68000 MC68000 core
 │   ├── rmZ80/       rmZ80 Z80 core
 │   ├── rmSdram/     rmSdram SDRAM controller
-│   ├── jt12/        YM2203 FM synth, with the JT49 PSG
-│   ├── jt5205/      MSM5205 ADPCM
+│   ├── rmYM2203/    YM2203 FM and SSG, PSG DC-removal filter
+│   ├── rmOKI/       MSM5205 ADPCM
 │   └── pll/         Clock PLL
 ├── sys/             MiSTer framework (Sorgelig / MiSTer-devel)
 ├── logo/            Pause overlay assets (font, logo, supporter list)
@@ -457,8 +494,6 @@ rm-Darius_MiSTer/
 
 ## Acknowledgements
 
-- **Jose Tejada** ([@jotego](https://github.com/jotego)) for JT12 (YM2203),
-  JT49 (PSG), JT5205 (MSM5205) and the JTFRAME DC-removal filter.
 - **Martin Donlon** ([wickerwaka](https://github.com/wickerwaka)) for the
   savestate infrastructure, ported from the Arcade-TaitoF2 core.
 - The **MAMEDev team** for the invaluable reference on the Taito PC080SN /

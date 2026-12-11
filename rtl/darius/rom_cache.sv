@@ -77,7 +77,6 @@ end
 localparam S_IDLE    = 2'd0;
 localparam S_CHECK   = 2'd1;
 localparam S_MISS    = 2'd2;
-localparam S_FILL    = 2'd3;
 
 reg  [1:0]  state;
 reg         req_prev;

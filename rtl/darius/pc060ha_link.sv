@@ -14,226 +14,188 @@
     along with Darius_MiSTer.  If not, see <http://www.gnu.org/licenses/>.
 
     Author: Umberto Parisi (rmonic79)
-    Version: 1.0
+    Version: 2.0
     Date: 2026
 
 */
 
-// pc060ha_link — PC060HA Communication Interface Unit.
-// Scambio bidirezionale tra Main 68K e Z80 audio tramite pointer register,
-// shared RAM 4 slot, flag full/empty e NMI trigger.
-// Single-clock rewrite ispirato a jtrastan_pc060 (JTCORES by Jose Tejada),
-// implementato secondo la descrizione di pc060ha_device in MAME.
+// pc060ha_link - Taito PC060HA, the mailbox between the 68000 (master) and the sound Z80 (slave).
 //
-// Protocol:
-//   Each side (master/slave) has a 4-bit pointer register.
-//   Write addr=0: set pointer to data[3:0]
-//   Read/Write addr=1:
-//     ptr[2]=0: access shared RAM at ptr[1:0], then ptr++
-//       ptr=1 write → set "full" flag for other side (triggers NMI on slave)
-//       ptr=1 read  → clear own "full" flag
-//     ptr[2]=1: read returns status {main_full, snd_full}
-//       ptr=5: flag <= 1 (master: sub_reset, slave: nmi_enable)
-//       ptr=6: flag <= 0
+// Written from the description of the device in MAME, src/mame/taito/taitosnd.cpp (BSD-3-Clause, copyright Philip
+// Bennett), where the PC060HA is the same device as the TC0140SYT. No code of other cores is used. The behaviour is
+// documented in docs/PC060HA.md; in short:
+//   - each side has a port register (write only, 4 bits: the pointer of that side) and a data register;
+//   - data register with pointer 0..3: one of four nibbles per direction; the pointer advances after every access;
+//     writing nibble 1 or 3 sets the "full" flag of its pair, reading nibble 1 or 3 from the receiving side clears it;
+//   - data register with pointer 4: read = status (bit 0, 1: pairs 0-1, 2-3 full for the slave; bit 2, 3: full for the
+//     master); master write = reset request to the slave CPU (asserted while the value written is not 0);
+//   - slave write of the data register with pointer 5 / 6: NMI disabled / enabled;
+//   - NMI to the slave = enabled and a pair for the slave is full; at reset everything is 0 and the NMI is disabled.
 //
-// Signals are latched while CS is high, processed on falling edge of CS.
+// Bus: the two sides present level strobes of the single system clock (cs for the whole access, rd or wr inside it).
+// The read data is combinational on the pointer; every effect of an access (pointer, nibble, flags) is applied in the
+// clock in which its cs falls, like a register clocked by the end of the strobe. A cycle in which rd was seen is a
+// read, otherwise one in which wr was seen is a write; address and write data are the last ones seen with cs high.
+// When the two sides end an access in the same clock both take effect; a flag set and cleared in the same clock stays
+// set (the nibble just written has not been read).
+//
+// Savestate: the 46 bits of ss_out are the whole state of the chip, in the layout the system already saves
+// (section "PC060" of the top); the flops that follow the strobes are not part of it, they realign by themselves
+// while the system is paused.
+`default_nettype none
 
 module pc060ha_link (
-	input  wire       clk,
-	input  wire       reset,
+	input  wire        clk,
+	input  wire        reset,         // synchronous, active high
 
-	// Main 68000 side (C00001 = port, C00003 = comm)
-	input  wire       main_cs,
-	input  wire       main_addr,    // 0=port, 1=comm
-	input  wire       main_wr,
-	input  wire       main_rd,
-	input  wire [7:0] main_wdata,
-	output wire [7:0] main_rdata,
+	// master side: the 68000
+	input  wire        main_cs,       // high for the whole access
+	input  wire        main_addr,     // 0 = port register, 1 = data register
+	input  wire        main_wr,       // high inside a write access
+	input  wire        main_rd,       // high inside a read access
+	input  wire [7:0]  main_wdata,
+	output wire [7:0]  main_rdata,    // bits 7:4 are 0
 
-	// Sound Z80 side (B000 = port, B001 = comm)
-	input  wire       snd_cs,
-	input  wire       snd_addr,     // 0=port, 1=comm
-	input  wire       snd_wr,
-	input  wire       snd_rd,
-	input  wire [7:0] snd_wdata,
-	output wire [7:0] snd_rdata,
+	// slave side: the sound Z80
+	input  wire        snd_cs,
+	input  wire        snd_addr,      // 0 = port register, 1 = data register
+	input  wire        snd_wr,
+	input  wire        snd_rd,
+	input  wire [7:0]  snd_wdata,
+	output wire [7:0]  snd_rdata,     // bits 7:4 are 0
 
-	// Control outputs
-	output wire       snd_nmi_n,    // NMI to Z80 #1 (active low)
-	output wire       snd_reset,    // reset to audio Z80s
-	// Debug
-	output wire [1:0] dbg_snd_full,
-	output wire [1:0] dbg_main_full,
+	output wire        snd_nmi_n,     // NMI to the slave CPU, active low
+	output wire        snd_reset,     // reset request to the slave CPU, active high
+	output wire [1:0]  dbg_snd_full,  // pairs 0-1, 2-3 full for the slave (status bits 1:0)
+	output wire [1:0]  dbg_main_full, // pairs 0-1, 2-3 full for the master (status bits 3:2)
 
-	// [SS-HOOK] Savestate: handshake main<->sound (46 bit). Senza ripristino,
-	// al restore l'handshake e' desincronizzato dallo stato Z80 -> il comando
-	// musicale in corso e' perso -> musica muta finche' il 68k non ne manda un
-	// altro. Rimozione: ss_ld=0 (a riposo l'output e' passivo).
+	// savestate: ss_out is the state, continuously; ss_ld (one clock) loads ss_in
 	output wire [45:0] ss_out,
 	input  wire        ss_ld,
 	input  wire [45:0] ss_in
 );
 
-// Pointer registers
-reg [3:0] main_ptr, snd_ptr;
+	// ---------------------------------------------------------------- state of the chip (saved)
+	reg [3:0]  m_ptr;              // pointer of the master side
+	reg [3:0]  s_ptr;              // pointer of the slave side
+	reg [15:0] to_s;               // four nibbles from the master to the slave, nibble k in bits 4k+3:4k
+	reg [15:0] to_m;               // four nibbles from the slave to the master
+	reg [3:0]  st;                 // status
+	reg        nmi_en;
+	reg        rst_req;
 
-// Full flags (named like JTCORES jtrastan_pc060)
-// snd_full: data from main waiting for sound (set by main write, cleared by sound read)
-// main_full: data from sound waiting for main (set by sound write, cleared by main read)
-reg [1:0] snd_full;
-reg [1:0] main_full;
+	// ---------------------------------------------------------------- the accesses of the two sides
+	// (these flops follow the strobes: no access in progress at reset)
+	reg        m_cs_q, m_rd_seen, m_wr_seen, m_a;
+	reg [3:0]  m_d;
+	reg        s_cs_q, s_rd_seen, s_wr_seen, s_a;
+	reg [3:0]  s_d;
 
-// Flags
-reg main_flag;  // sub_reset
-reg snd_flag;   // nmi_enable
+	// power-up value of every flop = its reset value
+	initial begin
+		m_ptr = 4'd0; s_ptr = 4'd0; to_s = 16'd0; to_m = 16'd0; st = 4'd0; nmi_en = 1'b0; rst_req = 1'b0;
+		m_cs_q = 1'b0; m_rd_seen = 1'b0; m_wr_seen = 1'b0; m_a = 1'b0; m_d = 4'd0;
+		s_cs_q = 1'b0; s_rd_seen = 1'b0; s_wr_seen = 1'b0; s_a = 1'b0; s_d = 4'd0;
+	end
 
-// Shared RAM — 4-bit nibbles (matches real PC060HA chip)
-reg [3:0] share_ram [0:7];
-
-// Status word
-wire [3:0] status = {main_full, snd_full};
-
-// [SS-HOOK] snapshot stato handshake (46 bit): ptr+full+flag+share_ram
-assign ss_out = {main_ptr, snd_ptr, snd_full, main_full, main_flag, snd_flag,
-                 share_ram[7], share_ram[6], share_ram[5], share_ram[4],
-                 share_ram[3], share_ram[2], share_ram[1], share_ram[0]};
-
-// NMI and reset outputs
-assign snd_nmi_n = snd_flag | (snd_full[1:0] == 2'b00);
-assign snd_reset = main_flag;
-assign dbg_snd_full = snd_full;
-assign dbg_main_full = main_full;
-
-// Read mux: main reads from snd's side of RAM, snd reads from main's side
-assign main_rdata = main_ptr[2] ? {4'd0, status} : {4'd0, share_ram[{1'b1, main_ptr[1:0]}]};
-assign snd_rdata  = snd_ptr[2]  ? {4'd0, status} : {4'd0, share_ram[{1'b0, snd_ptr[1:0]}]};
-
-// Latch signals while CS is high (captured before falling edge)
-reg       main_wr_lat, main_rd_lat, main_addr_lat;
-reg [7:0] main_wdata_lat;
-reg       snd_wr_lat, snd_rd_lat, snd_addr_lat;
-reg [7:0] snd_wdata_lat;
-
-// Edge detection
-reg main_cs_prev, snd_cs_prev;
-wire main_falling = main_cs_prev & ~main_cs;
-wire snd_falling  = snd_cs_prev  & ~snd_cs;
-
-always @(posedge clk) begin
-	if (reset) begin
-		main_ptr   <= 4'd0;
-		snd_ptr    <= 4'd0;
-		main_full  <= 2'b00;
-		snd_full   <= 2'b00;
-		main_flag  <= 1'b0;
-		snd_flag   <= 1'b0;
-		main_cs_prev <= 1'b0;
-		snd_cs_prev  <= 1'b0;
-		main_wr_lat <= 0; main_rd_lat <= 0; main_addr_lat <= 0;
-		snd_wr_lat  <= 0; snd_rd_lat  <= 0; snd_addr_lat  <= 0;
-	end else if (ss_ld) begin
-		// [SS-HOOK] restore: ricarica lo stato handshake (CPU ferme)
-		{main_ptr, snd_ptr, snd_full, main_full, main_flag, snd_flag,
-		 share_ram[7], share_ram[6], share_ram[5], share_ram[4],
-		 share_ram[3], share_ram[2], share_ram[1], share_ram[0]} <= ss_in;
-	end else begin
-		main_cs_prev <= main_cs;
-		snd_cs_prev  <= snd_cs;
-
-		// Latch main signals while CS is active
-		if (main_cs) begin
-			main_wr_lat    <= main_wr;
-			main_rd_lat    <= main_rd;
-			main_addr_lat  <= main_addr;
-			main_wdata_lat <= main_wdata;
-		end
-
-		// Latch sound signals while CS is active
-		if (snd_cs) begin
-			snd_wr_lat    <= snd_wr;
-			snd_rd_lat    <= snd_rd;
-			snd_addr_lat  <= snd_addr;
-			snd_wdata_lat <= snd_wdata;
-		end
-
-		// === Main side — process on falling edge of CS ===
-		if (main_falling) begin
-			if (main_wr_lat && !main_addr_lat) begin
-				// Port write (addr=0): set pointer
-				main_ptr <= main_wdata_lat[3:0];
+	always @(posedge clk) begin
+		if (reset) begin
+			m_cs_q <= 1'b0; m_rd_seen <= 1'b0; m_wr_seen <= 1'b0; m_a <= 1'b0; m_d <= 4'd0;
+			s_cs_q <= 1'b0; s_rd_seen <= 1'b0; s_wr_seen <= 1'b0; s_a <= 1'b0; s_d <= 4'd0;
+		end else begin
+			m_cs_q <= main_cs;
+			if (main_cs) begin
+				m_a <= main_addr;
+				if (main_rd) m_rd_seen <= 1'b1;
+				if (main_wr) begin m_wr_seen <= 1'b1; m_d <= main_wdata[3:0]; end
 			end else begin
-				// Comm access (addr=1) or port read
-				// Back-pressure: if snd_full[ch] is already 1, REJECT main writes to that
-				// channel's RAM and don't re-assert flag. Sim verified: senza questo, due
-				// sound_code consecutivi (PAN + SE) collidono e il primo è sovrascritto.
-				if (!main_ptr[2]) begin
-					if (main_wr_lat && main_addr_lat) begin
-						if ((main_ptr[1:0] == 2'd0 || main_ptr[1:0] == 2'd1) && snd_full[0]) begin
-							// busy ch0 — drop write
-						end else if ((main_ptr[1:0] == 2'd2 || main_ptr[1:0] == 2'd3) && snd_full[1]) begin
-							// busy ch1 — drop write
-						end else begin
-							share_ram[{1'b0, main_ptr[1:0]}] <= main_wdata_lat[3:0];
-							main_ptr <= main_ptr + 4'd1;
-						end
-					end else begin
-						main_ptr <= main_ptr + 4'd1;
-					end
-				end
-				// Flag/full logic per ptr value
-				case (main_ptr)
-					4'd1: begin
-						if (main_wr_lat && !snd_full[0])
-							snd_full[0] <= 1'b1;    // signal TO sound (only if not busy)
-						else if (!main_wr_lat)
-							main_full[0] <= 1'b0;   // ack FROM sound
-					end
-					4'd3: begin
-						if (main_wr_lat && !snd_full[1])
-							snd_full[1] <= 1'b1;    // signal TO sound (only if not busy)
-						else if (!main_wr_lat)
-							main_full[1] <= 1'b0;   // ack FROM sound
-					end
-					4'd4: if (main_wr_lat) main_flag <= main_wdata_lat[0];
-					4'd5: main_flag <= 1'b1;
-					4'd6: main_flag <= 1'b0;
-					default: ;
-				endcase
+				m_rd_seen <= 1'b0; m_wr_seen <= 1'b0;
 			end
-		end
-
-		// === Sound side — process on falling edge of CS ===
-		if (snd_falling) begin
-			if (snd_wr_lat && !snd_addr_lat) begin
-				// Port write (addr=0): set pointer
-				snd_ptr <= snd_wdata_lat[3:0];
+			s_cs_q <= snd_cs;
+			if (snd_cs) begin
+				s_a <= snd_addr;
+				if (snd_rd) s_rd_seen <= 1'b1;
+				if (snd_wr) begin s_wr_seen <= 1'b1; s_d <= snd_wdata[3:0]; end
 			end else begin
-				if (!snd_ptr[2]) snd_ptr <= snd_ptr + 4'd1;
-				// RAM write: all ptr with ptr[2]=0, comm write
-				if (snd_wr_lat && snd_addr_lat && !snd_ptr[2])
-					share_ram[{1'b1, snd_ptr[1:0]}] <= snd_wdata_lat[3:0];
-				// Flag/full logic per ptr value
-				case (snd_ptr)
-					4'd1: begin
-						if (snd_wr_lat)
-							main_full[0] <= 1'b1;   // signal TO main
-						else
-							snd_full[0] <= 1'b0;    // ack FROM main
-					end
-					4'd3: begin
-						if (snd_wr_lat)
-							main_full[1] <= 1'b1;   // signal TO main
-						else
-							snd_full[1] <= 1'b0;    // ack FROM main
-					end
-					4'd4: if (snd_wr_lat) snd_flag <= snd_wdata_lat[0];
-					4'd5: snd_flag <= 1'b1;
-					4'd6: snd_flag <= 1'b0;
-					default: ;
-				endcase
+				s_rd_seen <= 1'b0; s_wr_seen <= 1'b0;
 			end
 		end
 	end
-end
+
+	wire m_end = m_cs_q & ~main_cs;                 // the clock in which the access of the master ends
+	wire m_rd  = m_end & m_rd_seen & m_a;           // read of the data register
+	wire m_wp  = m_end & ~m_rd_seen & m_wr_seen & ~m_a;   // write of the port register
+	wire m_wd  = m_end & ~m_rd_seen & m_wr_seen &  m_a;   // write of the data register
+	wire s_end = s_cs_q & ~snd_cs;
+	wire s_rd  = s_end & s_rd_seen & s_a;
+	wire s_wp  = s_end & ~s_rd_seen & s_wr_seen & ~s_a;
+	wire s_wd  = s_end & ~s_rd_seen & s_wr_seen &  s_a;
+
+	wire m_slot = (m_ptr[3:2] == 2'b00);            // pointer 0..3: a nibble
+	wire s_slot = (s_ptr[3:2] == 2'b00);
+
+	always @(posedge clk) begin
+		if (reset) begin
+			m_ptr <= 4'd0; s_ptr <= 4'd0; to_s <= 16'd0; to_m <= 16'd0; st <= 4'd0; nmi_en <= 1'b0; rst_req <= 1'b0;
+		end else if (ss_ld) begin
+			to_s    <= ss_in[15:0];
+			to_m    <= ss_in[31:16];
+			nmi_en  <= ~ss_in[32];
+			rst_req <= ss_in[33];
+			st      <= {ss_in[35:34], ss_in[37:36]};
+			s_ptr   <= ss_in[41:38];
+			m_ptr   <= ss_in[45:42];
+		end else begin
+			// master side
+			if (m_wp) m_ptr <= m_d;
+			if (m_wd) begin
+				if (m_slot) begin to_s[{m_ptr[1:0], 2'b00} +: 4] <= m_d; m_ptr <= m_ptr + 4'd1; end
+				else if (m_ptr == 4'd4) rst_req <= (m_d != 4'd0);
+			end
+			if (m_rd && m_slot) m_ptr <= m_ptr + 4'd1;
+			// slave side
+			if (s_wp) s_ptr <= s_d;
+			if (s_wd) begin
+				if (s_slot) begin to_m[{s_ptr[1:0], 2'b00} +: 4] <= s_d; s_ptr <= s_ptr + 4'd1; end
+				else if (s_ptr == 4'd5) nmi_en <= 1'b0;
+				else if (s_ptr == 4'd6) nmi_en <= 1'b1;
+			end
+			if (s_rd && s_slot) s_ptr <= s_ptr + 4'd1;
+			// status: the reads of the receiving side clear, the writes set; a set in the same clock prevails
+			if (s_rd && s_ptr == 4'd1) st[0] <= 1'b0;
+			if (s_rd && s_ptr == 4'd3) st[1] <= 1'b0;
+			if (m_rd && m_ptr == 4'd1) st[2] <= 1'b0;
+			if (m_rd && m_ptr == 4'd3) st[3] <= 1'b0;
+			if (m_wd && m_ptr == 4'd1) st[0] <= 1'b1;
+			if (m_wd && m_ptr == 4'd3) st[1] <= 1'b1;
+			if (s_wd && s_ptr == 4'd1) st[2] <= 1'b1;
+			if (s_wd && s_ptr == 4'd3) st[3] <= 1'b1;
+		end
+	end
+
+	// ---------------------------------------------------------------- read data: nibble, status or 0
+	function [3:0] rd_val(input [3:0] ptr, input [15:0] nib, input [3:0] status);
+		begin
+			if (ptr[3:2] == 2'b00) rd_val = nib[{ptr[1:0], 2'b00} +: 4];
+			else if (ptr == 4'd4)  rd_val = status;
+			else                   rd_val = 4'd0;
+		end
+	endfunction
+
+	assign main_rdata = {4'd0, main_addr ? rd_val(m_ptr, to_m, st) : 4'd0};
+	assign snd_rdata  = {4'd0, snd_addr  ? rd_val(s_ptr, to_s, st) : 4'd0};
+
+	assign snd_nmi_n     = ~(nmi_en & (st[0] | st[1]));
+	assign snd_reset     = rst_req;
+	assign dbg_snd_full  = st[1:0];
+	assign dbg_main_full = st[3:2];
+
+	// ---------------------------------------------------------------- savestate layout (46 bits, unchanged)
+	//  15:0  nibbles for the slave      31:16 nibbles for the master      32 NMI disabled      33 reset request
+	//  35:34 full for the master (pairs 0-1, 2-3)      37:36 full for the slave      41:38 slave pointer
+	//  45:42 master pointer
+	assign ss_out = {m_ptr, s_ptr, st[1:0], st[3:2], rst_req, ~nmi_en, to_m, to_s};
 
 endmodule
+
+`default_nettype wire

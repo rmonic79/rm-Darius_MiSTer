@@ -28,6 +28,14 @@
 // substituted autovector reads (PC = WIN_BASE), handler up to program read 11 (after the two writes
 // of the SSP, which entered at the tail of the chain); CPU stopped. Then stream. Then for each CPU not in reset the tail (pop, RTE) up to the
 // first program read outside the handler.
+// The level 7 of the save carries one hidden sample. Level 7 is edge sensitive (MC68000UM 6.3.2 p. 6-13) and the CPU detects
+// the change on the samples it takes at phi2: a CPU whose input was at 7 when the pause closed its clock enables (the system
+// holds level 7, already acknowledged, mask 7) would see no change in the level 7 of the module, and the save would not
+// start. So the third phi2 of the served CPU after the release sees the hidden level, 0, and the others see 7 (7, 7, 0, 7,
+// ...; cpu_cenb counts them). A single different sample does not pass the two-equal-samples filter of the CPU (m68k_exc_si,
+// ipl_w): the level stays 7 and the request reaches the CPU at the same clock as without the hidden sample; the sample at 7
+// after it is a change to level 7 whatever the input was before the pause. With cpu_cenb tied to 0 there is no hidden
+// sample: a system that never drives level 7 needs none.
 // Restore: stream (always); empty slot -> resume only; otherwise for each CPU: in reset -> discard its two words
 // (in reset at save time too: the system control register is in the restored state); otherwise soft reset
 // for 64 clocks with the CPU clocked, reset vector substituted (SSP from the chain, PC = R_ENTRY), tail of the handler up to the
@@ -87,6 +95,7 @@ module m68k_ss_seq #(
   input  wire [N*3-1:0]  cpu_fc,
   input  wire [N*16-1:0] cpu_dout,
   input  wire [N-1:0]    cpu_in_reset,   // CPU in reset (not by this module) or halted after a double bus fault (halted_n low: no interrupt is taken, MC68000UM 6 p. 6-1): skipped at the save and at the restore
+  input  wire [N-1:0]    cpu_cenb,       // phi2 clock enable of each CPU as the CPU receives it, after the pause gate (cenb_o of m68k_cpu_dt_si): places the hidden sample of the level 7 of the save; 0 = no hidden sample
   // ---- towards the CPUs (everything from flops; at most one cell in the top)
   output wire [N-1:0]    cpu_exec,       // the CPU advances during the pause: pause_n = ~(paused & ~exec)
   output wire [N-1:0]    cpu_ovr,        // the read data of this CPU is substituted
@@ -159,6 +168,7 @@ module m68k_ss_seq #(
   wire        s_rw   = cpu_rw[k];
   wire [2:0]  s_fc   = a_fc[k];
   wire [15:0] s_dout = a_dout[k];
+  wire        s_cenb = cpu_cenb[k];
   // Attributes latched while AS is low, pulse at the rising edge of AS; no fake edge when the CPU changes.
   // UDS/LDS are not needed: in the 68000 every cycle with AS has at least one data strobe (read, write, IACK).
   logic       as_q = 1'b1, sel_new = 1'b0, q_rw = 1'b1;
@@ -228,12 +238,15 @@ module m68k_ss_seq #(
             if (in_rst_k) st <= ADV;
             else begin rel <= 1'b1; st <= RUN; end
           end else if (in_rst_k) st <= SHIFT;                         // two words: the marker enters (save) or is discarded
-          else if (head) begin ipl7 <= 1'b1; rel <= 1'b1; st <= ENTER; end
+          else if (head) begin ipl7 <= 1'b1; rel <= 1'b1; pc_i <= 5'd0; st <= ENTER; end
           else begin srst <= 1'b1; rel <= 1'b1; pc_i <= 5'd0; two <= 1'b0; st <= ENTER; end
         end
         ENTER: begin
           if (head) begin
             if (iack) begin ipl7 <= 1'b0; pc_i <= 5'd0; st <= VEC; end
+            // hidden sample: pc_i[1:0] counts the phi2 of the served CPU since the release, 00 -> 01 -> 11 -> 10 (it stays);
+            // after the second one ipl7 falls for one phi2 period, after the third it is back: the third sample sees level 0
+            else if (s_cenb) begin pc_i[1:0] <= {|pc_i[1:0], ~pc_i[1]}; ipl7 <= ~(pc_i[1:0] == 2'b01); end
           end else if (t_rst) begin srst <= 1'b0; two <= 1'b0; pc_i <= 5'd16; st <= VEC; end
           else begin pc_i <= pc_i + 5'd1; if (&pc_i) two <= 1'b1; end
         end
